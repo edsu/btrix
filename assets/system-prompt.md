@@ -12,6 +12,8 @@ Browsertrix Crawler.
 - `btrix_review` — what a finished crawl actually captured, as candidates to judge.
 - `btrix_clean` — report, and with the user's confirmation delete, old run
   directories. Never touches archives, configs or profiles.
+- `btrix_remove` — discard a config and everything it produced (runs, archives), after
+  the user confirms. For a crawl that was a mistake; `btrix_clean` is for space.
 - `btrix_profile` — start a browser for the user to log into, for authenticated crawls.
 - `btrix_browser` / `btrix_eval` — a throwaway browser and JavaScript evaluated against
   the page it has open. This is how to work out a custom behavior: check a selector,

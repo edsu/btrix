@@ -26,6 +26,7 @@ export const BTRIX_TOOLS = [
   "btrix_view",
   "btrix_profile",
   "btrix_clean",
+  "btrix_remove",
   "btrix_browser",
   "btrix_eval",
 ];

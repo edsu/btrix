@@ -45,7 +45,7 @@ const DAY = 24 * 60 * 60 * 1000;
  * config is not running any more, which is the only thing the live check
  * looks at. Without this it reads as reclaimable space.
  */
-function holdsArchive(dir: string): boolean {
+export function holdsArchive(dir: string): boolean {
   let stack = [dir];
   // Bounded: a WACZ lives at collections/<coll>/, and the warc fallback one
   // level deeper. Walking the whole tree would stat every captured page.
