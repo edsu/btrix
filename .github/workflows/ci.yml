@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Every job here checks out and runs; none publishes, pushes or comments. So
+# the token gets read access to the code and nothing else, rather than the
+# repository's default -- which would also cover a step that should not
+# need it, should one ever be compromised.
+permissions:
+  contents: read
+
 jobs:
   check:
     # btrix declares darwin and linux, and the differences bite in practice:
