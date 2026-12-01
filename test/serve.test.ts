@@ -369,9 +369,15 @@ describe("serveDir", () => {
     it("generates a lookup script that parses", () => {
       // The script lives in a template literal, which silently eats backslashes:
       // a regex written with single escapes reaches the browser as a syntax error.
-      const script = /<script>([\s\S]*?)<\/script>/.exec(replayPage("a.wacz", { allowed: true }))?.[1];
-      expect(script).toBeTruthy();
-      expect(() => new Function(script!)).not.toThrow();
+      // Sliced between the exact markers replayPage writes, rather than matched
+      // with a regex: this reads our own output, it does not filter HTML.
+      const page = replayPage("a.wacz", { allowed: true });
+      const start = page.indexOf("<script>");
+      const end = page.indexOf("</script>", start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const script = page.slice(start + "<script>".length, end);
+      expect(() => new Function(script)).not.toThrow();
     });
 
     it("only links to the Wayback Machine itself", () => {
