@@ -346,6 +346,57 @@ describe("serveDir", () => {
       expect(replayPage("a.wacz")).toContain('swName="sw.js"');
     });
 
+    it("has no lookup script unless lookups are allowed", () => {
+      expect(replayPage("a.wacz")).not.toContain("archive.org");
+      expect(replayPage("a.wacz", { allowed: false, reason: "profile" })).not.toContain("archive.org");
+    });
+
+    it("explains why lookups are off", () => {
+      expect(replayPage("a.wacz", { allowed: false, reason: "profile" })).toContain("login profile");
+      expect(replayPage("a.wacz", { allowed: false, reason: "no-provenance" })).toContain("no provenance");
+    });
+
+    it("offers the toggle, off, when lookups are allowed", () => {
+      const page = replayPage("a.wacz", { allowed: true });
+      expect(page).toContain('type="checkbox"');
+      expect(page).not.toMatch(/<input[^>]*checked/);
+      expect(page).toContain("archive.org/wayback/available");
+      expect(page).toContain("rwp-url-change");
+      expect(page).toContain("5000");
+      expect(page).not.toContain("localStorage");
+    });
+
+    it("generates a lookup script that parses", () => {
+      // The script lives in a template literal, which silently eats backslashes:
+      // a regex written with single escapes reaches the browser as a syntax error.
+      // Sliced between the exact markers replayPage writes, rather than matched
+      // with a regex: this reads our own output, it does not filter HTML.
+      const page = replayPage("a.wacz", { allowed: true });
+      const start = page.indexOf("<script>");
+      const end = page.indexOf("</script>", start);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const script = page.slice(start + "<script>".length, end);
+      expect(() => new Function(script)).not.toThrow();
+    });
+
+    it("only links to the Wayback Machine itself", () => {
+      // closest.url comes from the network and becomes an href on this origin,
+      // which serves every archive and sidecar: a javascript: URL would run here.
+      expect(replayPage("a.wacz", { allowed: true })).toContain("^https?:\\/\\/web\\.archive\\.org\\/");
+    });
+
+    it("still escapes the source with the bar present", () => {
+      expect(replayPage('x" onfocus="y.wacz', { allowed: true })).not.toContain('onfocus="y');
+    });
+
+    it("serves the toggle for an archive with clean provenance", async () => {
+      const page = async () => (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+      expect(await page()).toContain("no provenance");
+      fs.writeFileSync(path.join(dir, "example.btrix.json"), JSON.stringify({ configText: "seeds: []\n" }));
+      expect(await page()).toContain('type="checkbox"');
+    });
+
     it("is served at the paths the page asks for", async () => {
       // The pairing is the thing: a page asking for ./replay/sw.js and a
       // server putting sw.js beside ui.js fails with only "Service worker

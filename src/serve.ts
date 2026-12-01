@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type WaybackGate, waybackGate } from "./wayback.ts";
 
 export interface ReplayServer {
   port: number;
@@ -178,10 +179,99 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function replayPage(source: string): string {
+/** Why lookups are off, as fixed text: nothing from the sidecar reaches the page. */
+const WAYBACK_OFF: Record<Exclude<WaybackGate, { allowed: true }>["reason"], string> = {
+  profile: "Wayback lookups are off: this archive was made with a login profile.",
+  "no-provenance": "Wayback lookups are off: this archive has no provenance to check.",
+};
+
+/**
+ * Looks the viewed page up in the Wayback Machine, from the browser, only
+ * while the box is ticked. Starts unticked on every load and stores nothing,
+ * so switching it on is always a deliberate act for this viewing. Failures
+ * read as "unknown" and are not cached: archive.org being slow says nothing
+ * about whether it has the page.
+ */
+const WAYBACK_SCRIPT = `
+(() => {
+  const box = document.getElementById("wb-on");
+  const status = document.getElementById("wb-status");
+  const viewer = document.querySelector("replay-web-page");
+  const cache = new Map();
+  let current;
+
+  const show = (text, href) => {
+    status.textContent = "";
+    if (!href) return void (status.textContent = text);
+    const a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = text;
+    status.append(a);
+  };
+
+  async function ask(url, ts) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const q = "https://archive.org/wayback/available?url=" + encodeURIComponent(url) +
+        (ts ? "&timestamp=" + encodeURIComponent(ts) : "");
+      const res = await fetch(q, { signal: ctl.signal });
+      if (!res.ok) return { unknown: true };
+      const closest = (await res.json())?.archived_snapshots?.closest;
+      if (!closest?.available || typeof closest.url !== "string") return { missing: true };
+      // From the network, and about to become an href on this origin.
+      if (!/^https?:\\/\\/web\\.archive\\.org\\//.test(closest.url)) return { unknown: true };
+      const t = String(closest.timestamp ?? "");
+      return { href: closest.url.replace(/^http:/, "https:"), date: t.slice(0, 4) + "-" + t.slice(4, 6) + "-" + t.slice(6, 8) };
+    } catch {
+      return { unknown: true };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function refresh() {
+    if (!box.checked || !current) return show("");
+    const { key, url, ts } = current;
+    if (!cache.has(key)) cache.set(key, ask(url, ts));
+    show("Looking up…");
+    const result = await cache.get(key);
+    if (result.unknown) cache.delete(key);
+    // The user may have moved on, or switched lookups off, while this was out.
+    if (current?.key !== key || !box.checked) return;
+    if (result.href) show("In Wayback: " + result.date + " →", result.href);
+    else show(result.missing ? "Not in Wayback" : "Wayback: unknown");
+  }
+
+  viewer.addEventListener("rwp-url-change", (e) => {
+    const { url, ts } = e.detail ?? {};
+    // The page list and search views report no page, or an about: one.
+    current = /^https?:/i.test(url ?? "") ? { key: url + " " + (ts ?? ""), url, ts } : undefined;
+    refresh();
+  });
+  box.addEventListener("change", refresh);
+})();
+`;
+
+/** The bar above the viewer, and the script that drives it, if any. */
+function waybackBar(wayback: WaybackGate): { bar: string; script: string } {
+  if (!wayback.allowed) return { bar: `<div id="wb">${escapeHtml(WAYBACK_OFF[wayback.reason])}</div>`, script: "" };
+  return {
+    bar:
+      `<div id="wb"><label><input type="checkbox" id="wb-on"> Look up pages in the Wayback Machine</label>` +
+      `<span id="wb-status" aria-live="polite"></span></div>`,
+    // After the viewer element, which the script listens on.
+    script: `<script>${WAYBACK_SCRIPT}</script>`,
+  };
+}
+
+export function replayPage(source: string, wayback: WaybackGate = { allowed: false, reason: "no-provenance" }): string {
   // Escaped once, used twice: the attribute and the title are both HTML text
   // contexts and both were injectable.
   const safe = escapeHtml(source);
+  const { bar, script } = waybackBar(wayback);
   return `<!doctype html>
 <html class="no-overflow">
   <head>
@@ -189,9 +279,17 @@ export function replayPage(source: string): string {
     <title>${safe} — btrix</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <script src="./ui.js"></script>
-    <style>html,body{margin:0;height:100%}replay-web-page{display:block;height:100vh}</style>
+    <style>
+      html,body{margin:0;height:100%}
+      #wb{box-sizing:border-box;height:28px;padding:0 10px;display:flex;align-items:center;gap:14px;
+        font:13px system-ui,sans-serif;background:#f3f3f3;color:#333;border-bottom:1px solid #ddd}
+      #wb a{color:#0b57d0}
+      @media (prefers-color-scheme: dark){#wb{background:#222;color:#ddd;border-color:#444}#wb a{color:#8ab4f8}}
+      replay-web-page{display:block;height:calc(100vh - 28px)}
+    </style>
   </head>
   <body>
+    ${bar}
     <!-- swName is also the element's own default; kept explicit because the
          bundle has null and page-param branches for it, and a silent change
          upstream would surface as "Service worker not found". The constraint
@@ -199,6 +297,7 @@ export function replayPage(source: string): string {
          /replay/sw.js, because the element resolves swName against its
          replaybase of "./replay/". -->
     <replay-web-page source="${safe}" swName="sw.js"></replay-web-page>
+    ${script}
   </body>
 </html>
 `;
@@ -268,7 +367,7 @@ export async function serveDir(dir: string, preferredPort = 8087, attempts = 10)
         );
         return;
       }
-      const body = Buffer.from(replayPage(source), "utf8");
+      const body = Buffer.from(replayPage(source, waybackGate(dir, source)), "utf8");
       res.writeHead(200, { ...CORS, "Content-Type": contentType(".html"), "Content-Length": body.length });
       if (req.method === "HEAD") return res.end();
       res.end(body);

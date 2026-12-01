@@ -456,7 +456,8 @@ export function createTools(
     label: "Replay",
     description:
       "Serve a finished archive locally and return a URL that replays it. Normally the viewer is served from " +
-      "the same origin as the archive, so nothing is fetched from the network; if the viewer is not installed " +
+      "the same origin as the archive, so nothing is fetched from the network unless the user ticks the viewer's " +
+      "Wayback lookup box, which sends each viewed URL to archive.org (never for a login-profile crawl); if the viewer is not installed " +
       "the link goes to replayweb.page instead, and the result says so. The server keeps running until the " +
       "session ends. Relay any notes in the result; when there are none, there is nothing to warn about.",
     promptSnippet: "Replay a finished crawl in ReplayWeb.page",
@@ -472,7 +473,9 @@ export function createTools(
       if (options.expanded) {
         lines.push(...result.content.map((c: any) => theme.fg("dim", String(c.text ?? ""))));
       } else if (bundleAvailable()) {
-        lines.push(theme.fg("dim", "viewer and archive are both served locally — nothing leaves this machine"));
+        lines.push(
+          theme.fg("dim", "viewer and archive are both served locally — nothing leaves this machine unless you switch on Wayback lookups"),
+        );
       } else {
         lines.push(theme.fg("warning", "no local viewer — this link goes to replayweb.page; expand for why"));
       }
