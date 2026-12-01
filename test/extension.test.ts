@@ -73,6 +73,7 @@ describe("extension wiring", () => {
       "btrix_eval",
       "btrix_list",
       "btrix_profile",
+      "btrix_remove",
       "btrix_review",
       "btrix_run",
       "btrix_status",

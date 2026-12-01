@@ -40,6 +40,7 @@ import {
 } from "./render.ts";
 import { PROFILE_UI_PORT, VNC_WEBSOCKET_PORT, type ScratchBrowser } from "./browser.ts";
 import { bundleAvailable, vendorHint, type ReplayServers } from "./serve.ts";
+import { applyRemove, planRemove } from "./remove.ts";
 import { linesComponent } from "./tui.ts";
 import { humanBytes } from "./sizes.ts";
 import type { CrawlStats } from "./stats.ts";
@@ -882,6 +883,65 @@ export function createTools(
     },
   });
 
+  const removeTool = defineTool({
+    name: "btrix_remove",
+    label: "Remove crawl",
+    description:
+      "Discard everything one config produced: the config itself, its runs, its failed runs and its finished " +
+      "archives. For a crawl that was a mistake and is being started over; to reclaim space, use btrix_clean " +
+      "instead. Behaviors and profiles are never removed. The user always confirms the exact list before " +
+      "anything is deleted.",
+    promptSnippet: "Remove a config and everything it crawled, with the user's confirmation",
+    parameters: Type.Object({
+      name: Type.String({ description: "Config name, without .yaml" }),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const plan = await planRemove(getStore(), normalizeName(params.name));
+      if (!plan.ok) return text(plan.reason);
+
+      const left = [
+        ...(plan.behaviors.length
+          ? [`Behaviors left in place (other configs may use them): ${plan.behaviors.join(", ")}.`]
+          : []),
+        ...(plan.unmatched.length
+          ? [`Archives left in place, with no record of which config made them: ${plan.unmatched.map((p) => path.basename(p)).join(", ")}.`]
+          : []),
+      ];
+
+      // Unconditional by design, unlike cleanTool's `if (ctx?.hasUI)`: this
+      // deletes archives and configs, so with nobody to ask it does nothing.
+      if (!ctx?.hasUI) {
+        return text("btrix_remove needs the user to confirm, and there is no UI to ask in. Nothing was deleted.");
+      }
+      const listing = plan.items
+        .map(
+          (i) =>
+            `  ${path.basename(i.path)} · ${i.kind} · ${humanBytes(i.bytes)}` +
+            (i.holdsArchive ? " · holds an un-promoted wacz" : ""),
+        )
+        .join("\n");
+      const ok = await ctx.ui.confirm(
+        `Remove everything for ${plan.name}, ${humanBytes(plan.totalBytes)}?`,
+        `${listing}\n\n${left.length ? `${left.join("\n")}\n\n` : ""}This cannot be undone.`,
+      );
+      if (!ok) return text("Left alone — nothing was deleted.");
+
+      const { removed, refused, bytes } = await applyRemove(getStore(), plan);
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Removed ${removed.length} item(s) for ${plan.name}, reclaiming about ${humanBytes(bytes)}.` +
+              (refused.length ? ` ${refused.length} could not be removed: ${refused.join(", ")}.` : "") +
+              (left.length ? ` ${left.join(" ")}` : ""),
+          },
+        ],
+        details: { removed, refused, bytes },
+      };
+    },
+  });
+
   const browserTool = defineTool({
     name: "btrix_browser",
     label: "Scratch browser",
@@ -1020,6 +1080,7 @@ export function createTools(
     profileTool,
     stopTool,
     cleanTool,
+    removeTool,
     browserTool,
     evalTool,
   ];
