@@ -1,19 +1,19 @@
 {
   "name": "replaywebpage",
-  "version": "2.5.3",
+  "version": "2.5.6",
   "license": "AGPL-3.0-or-later",
-  "source": "https://www.npmjs.com/package/replaywebpage/v/2.5.3",
+  "source": "https://www.npmjs.com/package/replaywebpage/v/2.5.6",
   "sourceRepository": "https://github.com/webrecorder/replayweb.page",
   "vendoredBy": "scripts/vendor-replay.sh",
   "verifyWith": "scripts/vendor-replay.sh --verify",
   "files": {
     "ui.js": {
       "algorithm": "SHA256",
-      "checksumValue": "ad95b260fa467a6c4799e669ad76ac8e7d5abefa71d1a2970ae6b63dc454a3c3"
+      "checksumValue": "abcc789688558f355ef28676e9a732e695db78548524f7d954b43cde7929632b"
     },
     "replay/sw.js": {
       "algorithm": "SHA256",
-      "checksumValue": "29a833e871e2f9b7f135f5b86bba0476b69ad975c129c2473ff5055f73f5a2d0"
+      "checksumValue": "71141813193ebf40b42fd7add12e6aaa06693c57290d519d7bf337b04ea5c0c7"
     }
   }
 }

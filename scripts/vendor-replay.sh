@@ -68,7 +68,7 @@ for rel, meta in m["files"].items():
   exit "$status"
 fi
 
-version="${1:-2.5.3}"
+version="${1:-2.5.6}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
