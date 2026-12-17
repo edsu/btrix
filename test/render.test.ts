@@ -249,6 +249,17 @@ describe("renderForModel", () => {
     );
   });
 
+  // A size-limit stop still packages a WACZ. Saying "no wacz" beside "wacz at
+  // …" left the model to pick which half to believe.
+  it("does not deny a wacz that a stopped crawl did produce", () => {
+    const out = renderForModel(
+      stats({ state: "stopped", containerRunning: false, stoppedBy: "size-limit", waczPath: "/s/run/big.wacz" }),
+    );
+    expect(out).toContain("wacz at /s/run/big.wacz");
+    expect(out).toContain("size limit");
+    expect(out).not.toContain("no wacz");
+  });
+
   it("flags rates derived from too little history", () => {
     expect(renderForModel(stats({ windowMs: 4_000, pagesPerMin: 60 }))).toContain("<30s of history");
   });

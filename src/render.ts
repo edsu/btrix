@@ -221,7 +221,8 @@ export function renderForModel(s: CrawlStats): string {
   }
   if (s.state === "crawling" && s.pending[0]) parts.push(`fetching ${untrusted(s.pending[0].url)}`);
   if (s.waczPath) parts.push(`wacz at ${s.waczPath}`);
-  if (s.state === "stopped") parts.push("no container running and no wacz — the crawl ended early");
+  // A crawl stopped by its size limit still packages a WACZ; only deny one that is missing.
+  if (s.state === "stopped" && !s.waczPath) parts.push("no container running and no wacz — the crawl ended early");
   if (s.state === "resumable") {
     parts.push("no container running; the crawl can be resumed — what is on disk is partial until it finishes");
   }
