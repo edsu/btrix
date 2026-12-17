@@ -53,6 +53,9 @@ const STATE_LABEL: Record<CrawlStats["state"], string> = {
   resumable: "stopped · can resume",
 };
 
+/** Width of the widest state label, so a state column never overflows into the next one. */
+const STATE_WIDTH = Math.max(...Object.values(STATE_LABEL).map((l) => l.length));
+
 const STATE_COLOR: Record<CrawlStats["state"], string> = {
   "no-stats": "dim",
   crawling: "accent",
@@ -268,7 +271,7 @@ export function renderInventory(inv: Inventory, theme: ThemeLike = plainTheme): 
       const counts = s.total ? `${s.crawled}/${s.total}` : `${s.crawled}`;
       const note = live ? "running" : nextStep(s.state);
       lines.push(
-        `  ${pad(r.config, 18)} ${theme.fg(colour, pad(STATE_LABEL[s.state], 13))} ${dim(pad(counts, 9))} ${dim(note)}`,
+        `  ${pad(r.config, 18)} ${theme.fg(colour, pad(STATE_LABEL[s.state], STATE_WIDTH))} ${dim(pad(counts, 9))} ${dim(note)}`,
       );
     }
   }
@@ -280,6 +283,7 @@ export function renderInventory(inv: Inventory, theme: ThemeLike = plainTheme): 
     const p = a.provenance;
     const bits: string[] = [];
     if (p?.pages?.total) bits.push(`${p.pages.crawled}/${p.pages.total} pages`);
+    if (p?.partial) bits.push("(partial)");
     if (p?.limitHit) bits.push(`truncated at pageLimit ${p.pageLimit ?? "?"}`);
     if (a.kind === "warc-dir") bits.push("warc directory, no wacz");
     if (p?.crawler) bits.push(`crawler ${p.crawler}`);
@@ -540,7 +544,7 @@ export function overviewLines(inv: Inventory, theme: ThemeLike = plainTheme, lim
   const width = Math.min(34, Math.max(...shown.map((r) => r.name.length)));
   const out = shown.map((r) => {
     const row =
-      `  ${theme.fg("text", r.name.padEnd(width))}  ${theme.fg(r.colour, r.state.padEnd(10))} ` +
+      `  ${theme.fg("text", r.name.padEnd(width))}  ${theme.fg(r.colour, r.state.padEnd(STATE_WIDTH))} ` +
       `${dim(r.counts.padStart(8))}  ${dim(r.size)}`;
     // Trim the whole row: the state column pads too, so trimming only the tail
     // fragment leaves its padding behind.

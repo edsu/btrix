@@ -433,15 +433,17 @@ of starting over.
   crawler finish in-flight pages, flush WARCs, write the WACZ, and save state. A
   *second* signal skips WACZ generation; a `SIGKILL` (`docker kill`) can leave
   WARCs invalid. Prefer one signal and be patient.
-- **Re-running the same collection RESUMES from saved state** — the queue (all
-  those `addLink`-ed URLs) and completed pages are restored, and the seed's
-  Load-More behavior won't re-run. `saveState` defaults to `partial` (state
-  written on interrupt), which is enough to resume after a clean Ctrl-C.
+- **Resuming needs `--config <state file>`.** The crawler restores the queue
+  (all those `addLink`-ed URLs) and completed pages from the state file it wrote
+  on interrupt (`collections/<coll>/crawls/<stamp>-<id>.yaml`), and the seed's
+  Load-More behavior won't re-run. Re-running the original config does NOT
+  resume: it starts over. btrix does this itself when you say "resume it".
+  `saveState` defaults to `partial` (state written on interrupt), which is
+  enough to resume after a clean Ctrl-C.
 - **`overwrite: true` (`--overwrite`) DELETES the collection directory first.**
   That's the "blow away my progress" switch — great for a genuine fresh start,
   but it wipes any resumable state and the WARCs already captured. Don't set it
-  if you mean to resume. (Re-running the same `crawl` command *without*
-  `--overwrite` resumes.)
+  if you mean to resume.
 - **For very long crawls, set `saveState: always`** with `saveStateInterval:`
   (seconds; default 300) so state is checkpointed *during* the crawl, not only
   on interrupt. `saveStateHistory:` keeps several checkpoints as backups.

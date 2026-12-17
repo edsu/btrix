@@ -223,6 +223,27 @@ describe("btrix_clean asks before deleting", () => {
     expect(fs.existsSync(kept)).toBe(true);
   });
 
+  it("keeps a resumable run and says why, ahead of the archive reason", async () => {
+    const run = path.join(store.runsDir, "exp-20261217T020000");
+    fs.mkdirSync(path.join(run, "config"), { recursive: true });
+    fs.writeFileSync(path.join(run, "config", "exp.yaml"), "collection: expcoll\n");
+    const coll = path.join(run, "collections", "expcoll");
+    fs.mkdirSync(path.join(coll, "crawls"), { recursive: true });
+    fs.mkdirSync(path.join(coll, "logs"), { recursive: true });
+    fs.writeFileSync(path.join(coll, "logs", "20261217023650709.log"), "");
+    fs.writeFileSync(
+      path.join(coll, "crawls", "20261217023801053-x-expcoll.yaml"),
+      "state:\n  queued:\n    - 'x'\n  pending: []\n",
+    );
+    // An archive too: the resumable reason must win.
+    fs.writeFileSync(path.join(coll, "expcoll.wacz"), Buffer.alloc(16));
+
+    const plan = await planClean(store, { what: "runs", now: NOW });
+
+    expect(plan.candidates).toEqual([]);
+    expect(plan.kept.map((k) => k.keptBecause)).toEqual(["exp can be resumed"]);
+  });
+
   it("never offers an archive-holding directory, so it cannot be confirmed away", async () => {
     const coll = path.join(store.runsDir, "wikipedia-20260901T090000", "collections", "web-archiving");
     fs.mkdirSync(coll, { recursive: true });

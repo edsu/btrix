@@ -11,8 +11,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { runningCrawls } from "./engine.ts";
+import { resumePoint } from "./resume.ts";
 import { dirSize } from "./sizes.ts";
-import type { Store } from "./store.ts";
+import { collectionFor, type Store } from "./store.ts";
 
 export type CleanTarget = "failed" | "runs" | "both";
 
@@ -117,6 +118,10 @@ export async function planClean(
     // Deleting the directory a container is writing into would break the crawl.
     if (c.config && live.has(c.config)) {
       kept.push({ ...c, keptBecause: `${c.config} is crawling right now` });
+    } else if (c.kind === "run" && c.config && resumePoint(c.path, collectionFor(path.join(c.path, "config", `${c.config}.yaml`), c.config))) {
+      // Checked before holdsArchive: a resumable run often holds a partial WACZ
+      // too, and "can be resumed" is the reason worth telling the user.
+      kept.push({ ...c, keptBecause: `${c.config} can be resumed` });
     } else if (holdsArchive(c.path)) {
       // The tool's description promises archives are never touched. An
       // un-promoted WACZ is an archive, wherever it happens to be sitting.

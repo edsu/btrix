@@ -66,7 +66,8 @@ Then say what you want.
 | "archive the news section of library.stanford.edu" | Agrees the scope with you, then writes a config |
 | "crawl sulnews" | Starts the crawl in the background and shows progress in the widget |
 | "how's it going?" | Reads the crawl's state, which the widget also shows |
-| "stop it" | Asks the crawler for a graceful shutdown and keeps what it captured |
+| "stop it" | Asks the crawler to stop gracefully; it keeps what it captured and can be resumed |
+| "resume it" | Continues a stopped crawl where it left off |
 | "what do I have?" | Lists configs, crawls, archives, failed runs and free space |
 | "did that crawl work?" | Reports what the crawl captured and flags anything suspicious |
 | "replay stanford-news" | Serves the archive and gives you a ReplayWeb.page link |

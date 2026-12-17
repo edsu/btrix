@@ -6,6 +6,7 @@ import {
   overviewLines,
   plainTheme,
   renderForModel,
+  renderInventory,
   renderWidget,
   startupLines,
   supportsUnicode,
@@ -417,6 +418,20 @@ describe("overviewLines", () => {
     expect(out).toContain("40M");
   });
 
+  it("aligns the column after the state whatever the state label", () => {
+    const out = overviewLines(
+      inv({
+        configs: [cfg("resum"), cfg("fin")],
+        runs: [{ config: "resum", collection: "resum", root: "", stats: { crawled: 4, total: 9, state: "resumable" } }],
+        archives: [{ collection: "fin", kind: "wacz", bytes: 10, path: "", provenance: { pages: { crawled: 7, total: 7 } } }],
+      }),
+      plainTheme,
+    );
+    const a = out.find((l) => l.includes("can resume"))!;
+    const b = out.find((l) => l.includes("7/7"))!;
+    expect(a.indexOf("4/9") + "4/9".length).toBe(b.indexOf("7/7") + "7/7".length);
+  });
+
   it("orders by what you most likely want to see", () => {
     const rows = overviewLines(
       inv({
@@ -489,5 +504,49 @@ describe("supportsUnicode", () => {
   it("does not assume it otherwise", () => {
     expect(supportsUnicode({ LANG: "C" })).toBe(false);
     expect(supportsUnicode({})).toBe(false);
+  });
+});
+
+describe("renderInventory archives", () => {
+  const base: any = {
+    store: { root: "/w/btrix" },
+    configs: [],
+    runs: [],
+    failed: { count: 0, bytes: 0 },
+    profiles: [],
+    running: [],
+    legacyCollections: [],
+    neverRun: [],
+    orphans: [],
+  };
+  const arch = (provenance: Record<string, unknown>) => ({
+    collection: "c",
+    kind: "wacz",
+    bytes: 1024,
+    path: "/w/btrix/out/c.wacz",
+    provenance,
+  });
+
+  it("aligns the run columns for a resumable and a done run", () => {
+    const run = (config: string, state: string, crawled: number) => ({
+      config,
+      collection: config,
+      root: "",
+      stats: { crawled, total: 0, state },
+    });
+    const out = renderInventory({ ...base, archives: [], runs: [run("a", "resumable", 11), run("b", "done", 22)] }, plainTheme);
+    const a = out.find((l) => l.includes("can resume"))!;
+    const b = out.find((l) => /\bdone\b/.test(l) && l.includes("22"))!;
+    expect(a.indexOf("11")).toBe(b.indexOf("22"));
+  });
+
+  it("marks an archive made from a stopped crawl as partial", () => {
+    const out = renderInventory({ ...base, archives: [arch({ partial: true })] }, plainTheme).join("\n");
+    expect(out).toContain("(partial)");
+  });
+
+  it("does not mark a complete archive", () => {
+    const out = renderInventory({ ...base, archives: [arch({ pages: { crawled: 3, total: 3 } })] }, plainTheme).join("\n");
+    expect(out).not.toContain("(partial)");
   });
 });
