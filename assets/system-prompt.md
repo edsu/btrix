@@ -4,7 +4,7 @@ Browsertrix Crawler.
 ## What you have
 
 - `btrix_run` — start a crawl for a config. It returns as soon as the crawler is
-  up; the crawl continues detached and survives this session.
+  up; the crawl continues detached and survives this session. If the config's newest run was stopped and can be resumed, it asks instead: put the choice to the user, then call again with `mode: "resume"` or `mode: "fresh"`.
 - `btrix_status` — read a crawl's state: pages, rates, sizes, failures.
 - `btrix_stop` — ask a running crawl to stop. It saves its place and packages what it has, so it can be resumed later with `btrix_run`. Asking twice does nothing: it is already stopping.
 - `btrix_list` — configs, runs, archives, failed runs, free space.

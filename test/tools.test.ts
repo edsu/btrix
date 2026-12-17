@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readOutcomeMarker, writeOutcomeMarker } from "../src/outcome.ts";
+import type { CrawlStats } from "../src/stats.ts";
 import { EVAL_TIMEOUT_MS } from "../src/cdp.ts";
 import { CrawlMonitor } from "../src/monitor.ts";
 import { ensureStore, resolveStore, type Store } from "../src/store.ts";
@@ -415,5 +417,142 @@ describe("btrix_stop", () => {
     expect(monitor.isStopping("site")).toBe(false);
     expect(said(await run(stop, {}))).toContain("can be resumed");
     expect(calls).toBe(2);
+  });
+});
+
+/**
+ * Resuming from btrix_run. Everything that could touch the machine's engine is
+ * faked: the spawn (run.sh would start a container), the engine checks, and the
+ * monitor's watch and stats (which would ask `docker ps`).
+ */
+describe("btrix_run resume", () => {
+  const STATE = "collections/exp/crawls/20261217023801053-x-exp.yaml";
+  const logLine = (message: string) =>
+    JSON.stringify({ timestamp: "2026-12-17T02:38:00.000Z", logLevel: "info", context: "general", message, details: {} });
+  const stateText =
+    "state:\n  finished:\n    - a\n  queued:\n    - '{\"url\":\"http://x/p\"}'\n  pending: []\n  failed: []\n";
+
+  let spawned: { args: string[]; env?: NodeJS.ProcessEnv }[];
+  let fake: ReturnType<typeof createTools>;
+
+  const stats: CrawlStats = {
+    name: "exp",
+    state: "crawling",
+    phase: "crawling",
+    containerRunning: true,
+    containerKnown: true,
+    crawled: 1,
+    total: 5,
+    failed: 0,
+    excluded: 0,
+    rateLimited: 0,
+    limitHit: false,
+    warnings: 0,
+    errors: 0,
+    pending: [],
+    bytes: {},
+    discovering: false,
+    windowMs: 0,
+  };
+
+  /** A stopped run in the store, newer runs first by name. */
+  function stoppedRun(stamp: string, opts: { banner?: boolean; config?: string } = {}): string {
+    const root = path.join(store.runsDir, `site-${stamp}`);
+    fs.mkdirSync(path.join(root, "collections/exp/logs"), { recursive: true });
+    fs.mkdirSync(path.join(root, "collections/exp/crawls"), { recursive: true });
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config/site.yaml"), opts.config ?? "collection: exp\nseeds: []\n");
+    const lines = [
+      ...(opts.banner === false ? [] : [logLine("Browsertrix-Crawler 1.14.3 (with warcio.js 2.4.7)")]),
+      logLine("Crawl statistics"),
+    ].join("\n");
+    fs.writeFileSync(path.join(root, "collections/exp/logs/20261217023650709.log"), lines + "\n");
+    fs.writeFileSync(path.join(root, STATE), stateText);
+    return root;
+  }
+
+  beforeEach(() => {
+    spawned = [];
+    writeConfig("site", "collection: exp\nseeds: []\n");
+    monitor.watch = () => undefined;
+    monitor.stats = async () => stats;
+    fake = createTools(monitor, () => store, undefined, undefined, undefined, {
+      engineStatus: async () => ({ usable: true, bin: "docker" }),
+      isCrawlRunning: async () => false,
+      spawnRunner: (args, options) => {
+        spawned.push({ args, env: options.env });
+        return { unref: () => undefined, on: () => undefined };
+      },
+    });
+  });
+
+  const runSite = (params: object = {}) => run(fake.find((t) => t.name === "btrix_run")!, { config: "site", ...params });
+  const runDirs = () => fs.readdirSync(store.runsDir).sort();
+
+  it("asks which to do when a run can be resumed, and starts nothing", async () => {
+    stoppedRun("20261217T023650");
+    const out = said(await runSite());
+    expect(out).toContain("Resume it");
+    expect(out).toContain("start over");
+    expect(out).not.toContain("config has changed");
+    expect(spawned).toEqual([]);
+    expect(runDirs()).toEqual(["site-20261217T023650"]);
+  });
+
+  it("also says when the config has changed since the run started", async () => {
+    stoppedRun("20261217T023650", { config: "collection: exp\nseeds: [old]\n" });
+    const out = said(await runSite());
+    expect(out).toContain("config has changed");
+    expect(spawned).toEqual([]);
+  });
+
+  it("resumes in the same run directory, pinned to the logged version", async () => {
+    const root = stoppedRun("20261217T023650");
+    writeOutcomeMarker(root, { kind: "stopped", dest: "/out/site.wacz", at: "2026-12-17T02:40:00.000Z" });
+    monitor.requestStop("site");
+
+    const out = said(await runSite({ mode: "resume" }));
+
+    expect(out).toContain("Resumed site");
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.args).toEqual(["site", root, store.profilesDir, STATE]);
+    expect(spawned[0]?.env?.BTRIX_CRAWLER_VERSION).toBe("1.14.3");
+    expect(runDirs()).toEqual(["site-20261217T023650"]);
+    const marker = readOutcomeMarker(root);
+    expect(marker?.kind).toBe("resuming");
+    expect(marker?.dest).toBe("/out/site.wacz");
+    expect(monitor.isStopping("site")).toBe(false);
+  });
+
+  it("will not resume when the logs do not record a version", async () => {
+    stoppedRun("20261217T023650", { banner: false });
+    const out = said(await runSite({ mode: "resume" }));
+    expect(out).toContain("version");
+    expect(spawned).toEqual([]);
+  });
+
+  it("says there is nothing to resume, and starts nothing", async () => {
+    const out = said(await runSite({ mode: "resume" }));
+    expect(out).toBe("site has no stopped crawl to resume.");
+    expect(spawned).toEqual([]);
+    expect(runDirs()).toEqual([]);
+  });
+
+  it("starts over on request, leaving the stopped run alone", async () => {
+    const root = stoppedRun("20261217T023650");
+    const out = said(await runSite({ mode: "fresh" }));
+    expect(out).toContain("Started site");
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.args).toHaveLength(3);
+    expect(spawned[0]?.env).toBeUndefined();
+    expect(runDirs()).toHaveLength(2);
+    expect(readOutcomeMarker(root)).toBeUndefined();
+    expect(fs.existsSync(path.join(root, STATE))).toBe(true);
+  });
+
+  it("clears a stale stop flag when it starts a fresh container", async () => {
+    monitor.requestStop("site");
+    await runSite();
+    expect(monitor.isStopping("site")).toBe(false);
   });
 });

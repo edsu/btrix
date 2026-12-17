@@ -10,7 +10,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseInterruptReason } from "./log.ts";
+import { foldLines, parseInterruptReason, type LogFacts } from "./log.ts";
 import { runsFor, type Store } from "./store.ts";
 
 export interface ResumePoint {
@@ -116,4 +116,22 @@ export function resumePoint(runRoot: string, collection: string): ResumePoint | 
 export function findResumable(store: Store, config: string, collection: string): ResumePoint | undefined {
   const newest = runsFor(store, config)[0];
   return newest ? resumePoint(newest, collection) : undefined;
+}
+
+/**
+ * What a run's own crawler logs say, folded in name (so time) order. Read from
+ * the files rather than through the tailer, which also asks the container
+ * engine; here the container is gone and only the record matters.
+ */
+export function loggedFacts(runRoot: string, collection: string): LogFacts {
+  const logsDir = path.join(runRoot, "collections", collection, "logs");
+  const lines: string[] = [];
+  for (const name of stamped(logsDir, ".log").reverse()) {
+    try {
+      lines.push(...fs.readFileSync(path.join(logsDir, name), "utf8").split("\n"));
+    } catch {
+      // An unreadable log is skipped; the facts are then merely less complete.
+    }
+  }
+  return foldLines(lines);
 }

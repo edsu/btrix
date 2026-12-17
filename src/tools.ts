@@ -8,7 +8,7 @@
  * mis-invoke and no prompt to dodge.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type SpawnOptions } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,8 @@ import {
 import { PROFILE_UI_PORT, VNC_WEBSOCKET_PORT, type ScratchBrowser } from "./browser.ts";
 import { bundleAvailable, vendorHint, type ReplayServers } from "./serve.ts";
 import { applyRemove, planRemove } from "./remove.ts";
+import { findResumable, loggedFacts } from "./resume.ts";
+import { readOutcomeMarker, writeOutcomeMarker } from "./outcome.ts";
 import { linesComponent } from "./tui.ts";
 import { humanBytes } from "./sizes.ts";
 import type { CrawlStats } from "./stats.ts";
@@ -210,10 +212,48 @@ function runsWith(store: Store, config: string, collection: string): string[] {
   return runsFor(store, config).filter((r) => fs.existsSync(path.join(r, "collections", collection)));
 }
 
-/** The engine calls `btrix_stop` depends on. */
-export interface StopOps {
+/** The part of a spawned runner that `btrix_run` uses. */
+export interface RunnerHandle {
+  unref(): void;
+  on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+}
+
+/**
+ * Everything `btrix_run` and `btrix_stop` ask of the machine's container
+ * engine. Tests substitute all of it: a real spawn would start a crawl, a real
+ * `kill` would signal whatever crawl is running, and even the status checks
+ * would answer about the wrong machine.
+ */
+export interface EngineOps {
   runningCrawls: () => Promise<{ id: string; config?: string }[]>;
   stopCrawl: (name: string) => Promise<number>;
+  engineStatus: typeof engineStatus;
+  isCrawlRunning: typeof isCrawlRunning;
+  /** Start run.sh with these arguments (config, run dir, profiles dir, [state file]). */
+  spawnRunner: (args: string[], options: SpawnOptions) => RunnerHandle;
+}
+
+const REAL_ENGINE_OPS: EngineOps = {
+  runningCrawls,
+  stopCrawl,
+  engineStatus,
+  isCrawlRunning,
+  spawnRunner: (args, options) => spawn("bash", [RUN_SH, ...args], options),
+};
+
+const DRIFT_NOTE =
+  "The config has changed since this crawl started. A resume uses the settings it started with; " +
+  "start over to use the new ones.";
+
+/** True when the run's copy of its config differs from the store's. */
+function configDrifted(runRoot: string, file: string): boolean {
+  try {
+    const mine = fs.readFileSync(path.join(runRoot, "config", path.basename(file)));
+    return !mine.equals(fs.readFileSync(file));
+  } catch {
+    // No copy to compare (or one that cannot be read): nothing to warn about.
+    return false;
+  }
 }
 
 /**
@@ -227,10 +267,10 @@ export function createTools(
   getLegacy: () => string | undefined = () => undefined,
   servers?: ReplayServers,
   browser?: ScratchBrowser,
-  // The engine calls btrix_stop makes. Tests substitute these: a real `kill`
-  // there would signal whatever crawl is running on the machine.
-  engineOps: StopOps = { runningCrawls, stopCrawl },
+  // The engine calls the run and stop tools make. Tests substitute these; see EngineOps.
+  engineOverrides: Partial<EngineOps> = {},
 ): ToolDefinition<any, any, any>[] {
+  const engineOps: EngineOps = { ...REAL_ENGINE_OPS, ...engineOverrides };
   const runTool = defineTool({
     name: "btrix_run",
     label: "Crawl",
@@ -238,10 +278,17 @@ export function createTools(
       "Start a Browsertrix Crawler crawl for a config in the btrix store. The config must already exist: write " +
       "it first with the new-crawl skill, or find one with btrix_list. Returns once the crawler is up and " +
       "reporting; the crawl itself keeps running in the background, detached, and survives this session. " +
-      "Progress is shown continuously in the TUI widget, so do not poll for it.",
+      "Progress is shown continuously in the TUI widget, so do not poll for it. If the config's newest run was " +
+      "stopped and can be resumed, this asks instead of starting: call again with mode \"resume\" to continue it " +
+      "or \"fresh\" to start over.",
     promptSnippet: "Start a Browsertrix crawl for a named config; it runs detached and its progress renders itself",
     parameters: Type.Object({
       config: Type.String({ description: "Config name in the store's config/ directory, without the .yaml extension" }),
+      mode: Type.Optional(
+        stringEnum(["resume", "fresh"], {
+          description: "Set only after the user chose: resume the stopped crawl, or start over",
+        }),
+      ),
     }),
     renderCall(args, theme) {
       return linesComponent([`${theme.fg("accent", "crawl")} ${theme.fg("text", normalizeName(String(args.config ?? "?")))}`]);
@@ -276,7 +323,7 @@ export function createTools(
         );
       }
 
-      const engine = await engineStatus();
+      const engine = await engineOps.engineStatus();
       if (!engine.usable) return text(engine.problem ?? "No container engine available.");
 
       // The collection directory is named by the config's `collection:` key,
@@ -288,7 +335,7 @@ export function createTools(
       // `docker ps` that times out under the load of an in-flight crawl would
       // otherwise fall through and start a second crawler for the same config,
       // both writing the same collection and fighting over the screencast port.
-      const already = await isCrawlRunning(config);
+      const already = await engineOps.isCrawlRunning(config);
       if (already === undefined) {
         return text(
           `Could not ask ${engine.bin ?? "the container engine"} what is running, so starting a crawl now ` +
@@ -301,20 +348,69 @@ export function createTools(
         return text(`A crawl for ${config} is already running. Its progress is in the widget.`);
       }
 
-      // Each attempt gets its own run directory, mounted at /crawls, with a
-      // copy of the config that produced it.
-      const runDir = prepareRun(store, config, new Date());
+      // A stopped crawl is offered for resuming rather than silently started
+      // over: starting over leaves its state behind, and the user may well
+      // have wanted the pages already crawled.
+      const resumable = findResumable(store, config, collection);
+      let version: string | undefined;
+      if (params.mode === "resume" && !resumable) {
+        return text(`${config} has no stopped crawl to resume.`);
+      }
+      if (resumable) {
+        const facts = loggedFacts(resumable.root, collection);
+        const drift = configDrifted(resumable.root, file) ? ` ${DRIFT_NOTE}` : "";
+        if (!params.mode) {
+          return text(
+            `${config} was stopped at ${facts.crawled}/${facts.total}. Resume it (mode: resume) or start over ` +
+              `(mode: fresh)? Ask the user.${drift}`,
+          );
+        }
+        if (params.mode === "resume") {
+          version = facts.version;
+          if (!version) {
+            return text(
+              `${config} has a stopped crawl, but its logs do not say which crawler version wrote it, so it ` +
+                "cannot be resumed with the same one. Start over (mode: fresh).",
+            );
+          }
+        }
+      }
+
+      // A stop flag left by an earlier stop nobody was watching would make the
+      // next btrix_stop of this new container answer "already stopping".
+      monitor.clearStop(config);
+
+      // A fresh attempt gets its own run directory, mounted at /crawls, with a
+      // copy of the config that produced it. A resume goes back into the
+      // stopped run's directory: the state file lives there.
+      const resuming = resumable && version ? { ...resumable, version } : undefined;
+      const runDir = resuming ? resuming.root : prepareRun(store, config, new Date());
+      if (resuming) {
+        // dest is kept so the next finish still replaces the partial archive an
+        // earlier pass put in out/.
+        writeOutcomeMarker(runDir, {
+          kind: "resuming",
+          dest: readOutcomeMarker(runDir)?.dest,
+          at: new Date().toISOString(),
+        });
+      }
       const target: WatchTarget = { config, collection, root: runDir };
 
       const logPath = path.join(runDir, "runner.log");
       const out = fs.openSync(logPath, "a");
       // The profiles directory is mounted in, so a config referencing
-      // /crawls/profiles/<name>.tar.gz resolves during the crawl.
-      const child = spawn("bash", [RUN_SH, config, runDir, store.profilesDir], {
-        cwd: store.root,
-        detached: true,
-        stdio: ["ignore", out, out],
-      });
+      // /crawls/profiles/<name>.tar.gz resolves during the crawl. On a resume
+      // the image is pinned to the version that wrote the state: a newer one
+      // may not read it.
+      const child = engineOps.spawnRunner(
+        [config, runDir, store.profilesDir, ...(resuming ? [resuming.stateFile] : [])],
+        {
+          cwd: store.root,
+          detached: true,
+          stdio: ["ignore", out, out],
+          ...(resuming ? { env: { ...process.env, BTRIX_CRAWLER_VERSION: resuming.version } } : {}),
+        },
+      );
       child.unref();
       fs.closeSync(out);
       monitor.watch(target);
@@ -352,7 +448,7 @@ export function createTools(
               {
                 type: "text",
                 text:
-                  `Started ${config}. ${renderForModel(stats)}\n` +
+                  `${resuming ? "Resumed" : "Started"} ${config}. ${renderForModel(stats)}\n` +
                   "Progress renders itself from here. Say it started and leave the figures to the widget; " +
                   "you will be told when it finishes.",
               },
@@ -366,7 +462,8 @@ export function createTools(
         }
         if (exited && exited.code !== 0 && !stats.containerRunning) {
           const tail = fs.readFileSync(logPath, "utf8").trim().split("\n").slice(-12).join("\n");
-          return text(`The runner ${exitDescription(exited)} before crawling started:\n\n${tail}`);
+          const pinned = resuming ? ` (resuming with crawler ${resuming.version})` : "";
+          return text(`The runner ${exitDescription(exited)} before crawling started${pinned}:\n\n${tail}`);
         }
         await sleep(1_500);
       }
