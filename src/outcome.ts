@@ -14,10 +14,12 @@ import * as path from "node:path";
 export const MARKER = ".btrix-outcome.json";
 
 export interface OutcomeMarker {
-  kind: "promoted" | "warc-only" | "failed";
+  kind: "promoted" | "warc-only" | "failed" | "stopped" | "resuming";
   /** Where the deliverable ended up. */
   dest?: string;
   sidecar?: string;
+  /** The run directory was kept in place because the crawl can be resumed. */
+  resumable?: boolean;
   at: string;
 }
 
@@ -44,4 +46,15 @@ export function promotedArchive(runRoot: string): string | undefined {
   const marker = readOutcomeMarker(runRoot);
   if (marker?.kind !== "promoted" || !marker.dest?.endsWith(".wacz")) return undefined;
   return fs.existsSync(marker.dest) ? marker.dest : undefined;
+}
+
+/**
+ * The `.wacz` an earlier pass over this run put in `out/`, if it still exists.
+ * Whatever the marker's kind: a run that was stopped, or is being resumed, still
+ * remembers the partial archive its next finish should replace.
+ */
+export function previousDest(runRoot: string): string | undefined {
+  const dest = readOutcomeMarker(runRoot)?.dest;
+  if (!dest?.endsWith(".wacz")) return undefined;
+  return fs.existsSync(dest) ? dest : undefined;
 }

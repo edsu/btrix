@@ -8,13 +8,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readConfig } from "./config.ts";
-import { writeOutcomeMarker } from "./outcome.ts";
+import { previousDest, writeOutcomeMarker } from "./outcome.ts";
+import { resumePoint } from "./resume.ts";
 import { analyzePages, type PagesReport, readPages } from "./pages.ts";
 import type { CrawlStats } from "./stats.ts";
 import { collectionFor, type Store } from "./store.ts";
 
 export interface Outcome {
-  kind: "promoted" | "warc-only" | "failed" | "adopted";
+  kind: "promoted" | "warc-only" | "failed" | "adopted" | "stopped";
+  /** The run was kept in place and `btrix` can resume it. */
+  resumable?: boolean;
   /** Where the deliverable ended up. */
   dest?: string;
   sidecar?: string;
@@ -64,12 +67,23 @@ function freeName(dir: string, base: string, ext: string, runName: string): stri
   return candidate;
 }
 
+/** The run recorded in the sidecar beside a promoted archive, if there is one. */
+function sidecarRun(wacz: string): string | undefined {
+  try {
+    const d = JSON.parse(fs.readFileSync(`${wacz.replace(/\.wacz$/, "")}.btrix.json`, "utf8"));
+    return typeof d.run === "string" ? d.run : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function writeSidecar(
   target: string,
   store: Store,
   o: FinishOptions,
   stats: CrawlStats,
   review?: PagesReport,
+  partial = false,
 ): string {
   const configFile = path.join(o.root, "config", `${o.config}.yaml`);
   const sidecar = `${target.replace(/\.wacz$/, "")}.btrix.json`;
@@ -92,6 +106,9 @@ function writeSidecar(
         crawler: stats.version,
         run: path.basename(o.root),
         finishedAt: new Date().toISOString(),
+        // A stopped crawl's archive holds what was captured so far; the
+        // resumed crawl's finish replaces it.
+        partial: partial || undefined,
         pages: { crawled: stats.crawled, total: stats.total, failed: stats.failed },
         pageLimit: stats.pageLimit,
         limitHit: stats.limitHit,
@@ -150,21 +167,56 @@ export async function finishRun(store: Store, o: FinishOptions, stats: CrawlStat
   const pages = readPages(collectionDir);
   const review = pages.found ? analyzePages(pages) : undefined;
 
+  // A crawl that was stopped with work left keeps its run directory (WARCs and
+  // state file), so a later resume can pick up where it left off.
+  const resumable = resumePoint(o.root, o.collection) !== undefined;
+  // The partial archive an earlier stop left in out/, for this run to replace.
+  // Only ever something in out/: never overwrite a file the store does not own.
+  // The path alone is not proof it is still ours: the user may have deleted it
+  // and a different crawl taken the name. Its sidecar records which run wrote it.
+  const earlier = previousDest(o.root);
+  const replaceable =
+    earlier && path.resolve(path.dirname(earlier)) === path.resolve(store.outDir) && sidecarRun(earlier) === runName
+      ? earlier
+      : undefined;
+
+  if (resumable && !wacz) {
+    writeOutcomeMarker(o.root, { kind: "stopped", resumable: true, dest: replaceable, at: new Date().toISOString() });
+    return {
+      kind: "stopped",
+      resumable: true,
+      dest: replaceable,
+      message: `${o.collection}: stopped after ${stats.crawled} pages, before the archive was packaged; resume to finish it.`,
+    };
+  }
+
   if (wacz) {
     fs.mkdirSync(store.outDir, { recursive: true });
-    const dest = freeName(store.outDir, o.collection, ".wacz", runName);
+    const dest = replaceable ?? freeName(store.outDir, o.collection, ".wacz", runName);
+    // Write beside `dest`, then rename over it: an existing archive is never
+    // removed before its replacement is whole.
     const partial = `${dest}.partial`;
     await fs.promises.rename(wacz, partial);
     await fs.promises.rename(partial, dest);
-    const sidecar = writeSidecar(dest, store, o, stats, review);
+    const sidecar = writeSidecar(dest, store, o, stats, review, resumable);
     // Record where it went, or anything later reading this run directory will
     // conclude the crawl never finished.
-    writeOutcomeMarker(o.root, { kind: "promoted", dest, sidecar, at: new Date().toISOString() });
-    return {
+    writeOutcomeMarker(o.root, {
       kind: "promoted",
+      ...(resumable ? { resumable: true } : {}),
       dest,
       sidecar,
-      message: `${o.collection}: wacz at ${displayPath(dest)}`,
+      at: new Date().toISOString(),
+    });
+    return {
+      kind: "promoted",
+      ...(resumable ? { resumable: true } : {}),
+      dest,
+      sidecar,
+      message: resumable
+        ? `${o.collection}: stopped after ${stats.crawled} pages; partial wacz at ${displayPath(dest)}. ` +
+          "The crawl can be resumed to finish it."
+        : `${o.collection}: wacz at ${displayPath(dest)}`,
     };
   }
 

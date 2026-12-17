@@ -31,6 +31,8 @@ export interface Archive {
     pages?: { crawled?: number; total?: number; failed?: number };
     limitHit?: boolean;
     pageLimit?: number;
+    /** The crawl was stopped and can be resumed; a resumed crawl replaces this archive. */
+    partial?: boolean;
   };
 }
 
@@ -98,6 +100,7 @@ async function readArchives(store: Store): Promise<Archive[]> {
         pages: d.pages,
         limitHit: d.limitHit,
         pageLimit: d.pageLimit,
+        partial: d.partial,
       };
     } catch {
       // An archive without a sidecar is still an archive.

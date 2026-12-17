@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishRun } from "../src/finish.ts";
-import { promotedArchive, readOutcomeMarker } from "../src/outcome.ts";
+import { previousDest, promotedArchive, readOutcomeMarker, writeOutcomeMarker } from "../src/outcome.ts";
 import { CrawlTailer } from "../src/stats.ts";
 import { ensureStore, prepareRun, resolveStore, type Store } from "../src/store.ts";
 
@@ -109,5 +109,19 @@ describe("promotion leaves a marker", () => {
     const root = prepareRun(store, "x", new Date(2026, 8, 13, 10, 0, 0));
     fs.writeFileSync(path.join(root, ".btrix-outcome.json"), "{ not json");
     expect(readOutcomeMarker(root)).toBeUndefined();
+  });
+});
+
+describe("marker for resumable runs", () => {
+  it("promotedArchive still accepts only promoted markers", async () => {
+    const root = finishedRun();
+    const outcome = await finishRun(store, { config: "inkdroid", collection: "inkdroid", root }, stats());
+    for (const kind of ["stopped", "resuming"] as const) {
+      writeOutcomeMarker(root, { kind, resumable: true, dest: outcome.dest, at: "x" });
+      expect(promotedArchive(root)).toBeUndefined();
+      expect(previousDest(root)).toBe(outcome.dest);
+    }
+    writeOutcomeMarker(root, { kind: "promoted", resumable: true, dest: outcome.dest, at: "x" });
+    expect(promotedArchive(root)).toBe(outcome.dest);
   });
 });

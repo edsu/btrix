@@ -118,8 +118,12 @@ export default function (pi: ExtensionAPI) {
 
       // A crawl that ran for hours finishes into a window nobody is watching.
       notifyDesktop(
-        outcome.kind === "promoted" ? `Crawl finished: ${stats.name}` : `Crawl ended: ${stats.name}`,
-        outcome.kind === "promoted"
+        outcome.resumable
+          ? `Crawl stopped: ${stats.name}`
+          : outcome.kind === "promoted"
+            ? `Crawl finished: ${stats.name}`
+            : `Crawl ended: ${stats.name}`,
+        outcome.kind === "promoted" && !outcome.resumable
           ? `${stats.crawled} pages, ${humanBytes(stats.bytes.wacz ?? stats.bytes.archive)}`
           : outcome.message,
       );
