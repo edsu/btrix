@@ -534,7 +534,7 @@ export function createTools(
       let name = params.name ? String(params.name) : undefined;
 
       if (!name) {
-        const running = (await runningCrawls()).map((c) => c.config).filter((n): n is string => !!n);
+        const running = (await engineOps.runningCrawls()).map((c) => c.config).filter((n): n is string => !!n);
         const candidates = running.length ? running : monitor.watched().map((t) => t.config);
         const unique = [...new Set(candidates)];
         if (unique.length === 1) name = unique[0];

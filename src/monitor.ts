@@ -25,6 +25,8 @@ export interface MonitorOptions {
   onComplete?: (stats: CrawlStats, target: WatchTarget) => void | Promise<void>;
   /** Whether a config's container is up. Defaults to asking the engine; tests substitute it. */
   isCrawlRunning?: (config: string) => Promise<boolean | undefined>;
+  /** The crawler containers up now, for `adoptRunning` without a list. Defaults to asking the engine. */
+  runningCrawls?: () => Promise<RunningCrawl[]>;
 }
 
 interface Entry {
@@ -165,7 +167,7 @@ export class CrawlMonitor {
     crawls?: readonly RunningCrawl[],
   ): Promise<WatchTarget[]> {
     const adopted: WatchTarget[] = [];
-    for (const { config } of crawls ?? (await runningCrawls())) {
+    for (const { config } of crawls ?? (await (this.opts.runningCrawls ?? runningCrawls)())) {
       if (!config) continue;
       const target = resolve(config);
       if (!target) continue;

@@ -39,7 +39,9 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "btrix-tools-"));
   store = ensureStore(resolveStore({ cwd: dir, env: {} }));
   monitor = new CrawlMonitor();
-  tools = createTools(monitor, () => store);
+  // Nothing running, whatever this machine's engine says: a real crawl on the
+  // host used to leak into tests that assume an idle engine.
+  tools = createTools(monitor, () => store, undefined, undefined, undefined, { runningCrawls: async () => [] });
 });
 
 afterEach(() => {

@@ -65,8 +65,12 @@ describe("CrawlMonitor", () => {
   it("still asks the engine when no list is handed in", async () => {
     // The /btrix command has no lookup of its own to share, so the old path
     // has to keep working. Nothing is running, so this adopts nothing.
-    monitor = new CrawlMonitor({});
+    // The engine is substituted: the real one answers about whatever is
+    // running on this machine, and a live crawl there made this fail.
+    let asked = 0;
+    monitor = new CrawlMonitor({ runningCrawls: async () => (asked++, []) });
     expect(await monitor.adoptRunning(() => target())).toEqual([]);
+    expect(asked).toBe(1);
   });
 
   it("drops a crawl from the loop once it settles, so it stops being repainted", async () => {
