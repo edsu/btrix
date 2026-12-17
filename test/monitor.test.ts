@@ -94,6 +94,32 @@ describe("CrawlMonitor", () => {
     expect(ticks.length).toBe(after);
   });
 
+  it("settles a crawl that reads resumable, as it does a stopped one", async () => {
+    writeLog([{ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 2, total: 4 } }]);
+    const onComplete = vi.fn();
+    monitor = new CrawlMonitor({ onComplete });
+
+    monitor.watch(target());
+    const entry = (monitor as any).entries.get("inkdroid");
+    entry.sawLive = true;
+    const real = await monitor.stats(target());
+    // Canned reading, so the test does not depend on the host's containers.
+    entry.tailer = {
+      read: async (): Promise<CrawlStats> => ({
+        ...real,
+        state: "resumable",
+        containerRunning: false,
+        containerKnown: true,
+      }),
+    };
+
+    await monitor.tick();
+    await monitor.tick();
+    expect(onComplete).not.toHaveBeenCalled();
+    await monitor.tick();
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
   it("does not settle on a tick where the engine could not be asked", async () => {
     // `runningCrawls` reports an empty list both when nothing is running and
     // when `docker ps` timed out. Settling on the latter renames the

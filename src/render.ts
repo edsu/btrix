@@ -50,6 +50,7 @@ const STATE_LABEL: Record<CrawlStats["state"], string> = {
   "generating-wacz": "writing wacz",
   done: "done",
   stopped: "stopped",
+  resumable: "stopped · can resume",
 };
 
 const STATE_COLOR: Record<CrawlStats["state"], string> = {
@@ -59,6 +60,7 @@ const STATE_COLOR: Record<CrawlStats["state"], string> = {
   "generating-wacz": "accent",
   done: "success",
   stopped: "warning",
+  resumable: "warning",
 };
 
 /**
@@ -200,6 +202,8 @@ export function renderForModel(s: CrawlStats): string {
     parts.push(`disk full in ~${humanDuration(s.diskFullIn)} at current rate`);
   }
   if (s.limitHit) parts.push(`stopped at pageLimit ${s.pageLimit ?? "?"}, so the crawl is truncated, not complete`);
+  if (s.stoppedBy === "size-limit") parts.push("stopped at its size limit");
+  if (s.stoppedBy === "failed-limit") parts.push("stopped at its failed-page limit");
   if (s.failed) parts.push(`failed ${s.failed}`);
   if (s.rateLimited) parts.push(`rate-limited ${s.rateLimited}`);
   if (s.errors) parts.push(`errors ${s.errors}`);
@@ -209,6 +213,9 @@ export function renderForModel(s: CrawlStats): string {
   if (s.state === "crawling" && s.pending[0]) parts.push(`fetching ${untrusted(s.pending[0].url)}`);
   if (s.waczPath) parts.push(`wacz at ${s.waczPath}`);
   if (s.state === "stopped") parts.push("no container running and no wacz — the crawl ended early");
+  if (s.state === "resumable") {
+    parts.push("no container running; the crawl can be resumed — what is on disk is partial until it finishes");
+  }
   if (s.lastProblem) parts.push(`last warning/error: ${untrusted(s.lastProblem)}`);
   if (s.windowMs < 30_000 && s.pagesPerMin !== undefined) parts.push("(rates based on <30s of history)");
   return parts.join(" · ");
@@ -253,7 +260,7 @@ export function renderInventory(inv: Inventory, theme: ThemeLike = plainTheme): 
     for (const r of inv.runs) {
       const s = r.stats;
       const live = inv.running.includes(r.config);
-      const colour = s.state === "done" ? "success" : s.state === "stopped" ? "warning" : "accent";
+      const colour = s.state === "done" ? "success" : s.state === "stopped" || s.state === "resumable" ? "warning" : "accent";
       const counts = s.total ? `${s.crawled}/${s.total}` : `${s.crawled}`;
       const note = live ? "running" : nextStep(s.state);
       lines.push(

@@ -38,7 +38,7 @@ interface Entry {
   last?: CrawlStats;
 }
 
-const TERMINAL = new Set<CrawlStats["state"]>(["done", "stopped"]);
+const TERMINAL = new Set<CrawlStats["state"]>(["done", "stopped", "resumable"]);
 
 /**
  * How many consecutive ticks must agree the container has gone before a crawl

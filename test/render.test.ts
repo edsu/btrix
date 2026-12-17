@@ -223,6 +223,15 @@ describe("renderForModel", () => {
 
   it("explains an early exit rather than leaving the model to guess", () => {
     expect(renderForModel(stats({ state: "stopped", containerRunning: false }))).toContain("ended early");
+    const resumable = renderForModel(stats({ state: "resumable", containerRunning: false }));
+    expect(resumable).toContain("can be resumed");
+    expect(resumable).toContain("partial");
+    expect(renderForModel(stats({ state: "resumable", containerRunning: false, stoppedBy: "size-limit" }))).toContain(
+      "size limit",
+    );
+    expect(renderForModel(stats({ state: "done", containerRunning: false, stoppedBy: "failed-limit" }))).toContain(
+      "failed-page limit",
+    );
   });
 
   it("flags rates derived from too little history", () => {

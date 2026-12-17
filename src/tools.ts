@@ -477,7 +477,7 @@ export function createTools(
       const inv = await buildInventory(store, getLegacy());
 
       if (!inv.archives.length) {
-        const inProgress = inv.runs.filter((r) => r.stats.state !== "done" && r.stats.state !== "stopped");
+        const inProgress = inv.runs.filter((r) => r.stats.state !== "done" && r.stats.state !== "stopped" && r.stats.state !== "resumable");
         if (inProgress.length) {
           return text(
             `No finished archive yet — ${inProgress.map((r) => r.config).join(", ")} ${inProgress.length === 1 ? "is" : "are"} still running.`,

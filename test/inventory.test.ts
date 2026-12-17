@@ -96,6 +96,7 @@ describe("nextStep", () => {
     expect(nextStep("no-stats")).toContain("btrix_run");
     expect(nextStep("done")).toContain("btrix_view");
     expect(nextStep("stopped")).toContain("btrix_status");
+    expect(nextStep("resumable")).toBe("stopped early — resume with btrix_run");
     expect(nextStep("crawling")).toContain("in progress");
   });
 });

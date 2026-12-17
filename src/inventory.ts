@@ -200,6 +200,8 @@ export function nextStep(state: CrawlStats["state"]): string {
       return "replay it with btrix_view";
     case "stopped":
       return "ended early — btrix_status for why";
+    case "resumable":
+      return "stopped early — resume with btrix_run";
     case "no-stats":
       return "start it with btrix_run";
   }

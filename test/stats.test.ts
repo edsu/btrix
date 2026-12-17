@@ -6,30 +6,30 @@ const facts = (over: Partial<LogFacts> = {}): LogFacts => ({ ...emptyFacts(), ..
 
 describe("deriveState", () => {
   it("calls it done only when a WACZ exists", () => {
-    expect(deriveState({ facts: facts({ phase: "generating-wacz" }), wacz: true, containerRunning: false })).toBe(
+    expect(deriveState({ facts: facts({ phase: "generating-wacz" }), wacz: true, containerRunning: false, resumable: false })).toBe(
       "done",
     );
-    expect(deriveState({ facts: facts({ phase: "generating-wacz" }), wacz: false, containerRunning: true })).toBe(
+    expect(deriveState({ facts: facts({ phase: "generating-wacz" }), wacz: false, containerRunning: true, resumable: false })).toBe(
       "generating-wacz",
     );
   });
 
   it("distinguishes a crawl that died from one that simply wrote no WACZ", () => {
     // The old plugin folded both of these into `done*`.
-    expect(deriveState({ facts: facts({ phase: "post-crawl", crawled: 9 }), wacz: false, containerRunning: false })).toBe(
+    expect(deriveState({ facts: facts({ phase: "post-crawl", crawled: 9 }), wacz: false, containerRunning: false, resumable: false })).toBe(
       "stopped",
     );
-    expect(deriveState({ facts: facts({ phase: "crawling", crawled: 4 }), wacz: false, containerRunning: false })).toBe(
+    expect(deriveState({ facts: facts({ phase: "crawling", crawled: 4 }), wacz: false, containerRunning: false, resumable: false })).toBe(
       "stopped",
     );
   });
 
   it("reports crawling only while a container is alive", () => {
-    expect(deriveState({ facts: facts({ phase: "crawling", crawled: 4 }), wacz: false, containerRunning: true })).toBe(
+    expect(deriveState({ facts: facts({ phase: "crawling", crawled: 4 }), wacz: false, containerRunning: true, resumable: false })).toBe(
       "crawling",
     );
-    expect(deriveState({ facts: facts(), wacz: false, containerRunning: true })).toBe("no-stats");
-    expect(deriveState({ facts: facts(), wacz: false, containerRunning: false })).toBe("no-stats");
+    expect(deriveState({ facts: facts(), wacz: false, containerRunning: true, resumable: false })).toBe("no-stats");
+    expect(deriveState({ facts: facts(), wacz: false, containerRunning: false, resumable: false })).toBe("no-stats");
   });
 
   it("treats a real finished crawl as stopped until its WACZ lands", () => {
@@ -38,8 +38,27 @@ describe("deriveState", () => {
       JSON.stringify({ context: "general", message: "Crawling done" }),
       JSON.stringify({ context: "general", message: "Generating WACZ" }),
     ]);
-    expect(deriveState({ facts: f, wacz: false, containerRunning: true })).toBe("generating-wacz");
-    expect(deriveState({ facts: f, wacz: true, containerRunning: false })).toBe("done");
+    expect(deriveState({ facts: f, wacz: false, containerRunning: true, resumable: false })).toBe("generating-wacz");
+    expect(deriveState({ facts: f, wacz: true, containerRunning: false, resumable: false })).toBe("done");
+  });
+});
+
+describe("deriveState resumable", () => {
+  it("prefers resumable over done when nothing is running", () => {
+    expect(
+      deriveState({ facts: facts({ crawled: 4 }), wacz: true, containerRunning: false, resumable: true }),
+    ).toBe("resumable");
+  });
+
+  it("lets a running container win over everything else", () => {
+    expect(
+      deriveState({
+        facts: facts({ phase: "crawling", crawled: 4 }),
+        wacz: true,
+        containerRunning: true,
+        resumable: true,
+      }),
+    ).toBe("crawling");
   });
 });
 
@@ -52,6 +71,7 @@ describe("a finished crawl does not read as an active one", () => {
         facts: facts({ phase, crawled: 4, total: 4 }),
         wacz: false,
         containerRunning: false,
+        resumable: false,
       });
       // The log's last line says where it got to, not what it is doing.
       expect(state).toBe("stopped");
@@ -60,10 +80,10 @@ describe("a finished crawl does not read as an active one", () => {
 
   it("still reports progress while a container is alive", () => {
     expect(
-      deriveState({ facts: facts({ phase: "generating-wacz", crawled: 4, total: 4 }), wacz: false, containerRunning: true }),
+      deriveState({ facts: facts({ phase: "generating-wacz", crawled: 4, total: 4 }), wacz: false, containerRunning: true, resumable: false }),
     ).toBe("generating-wacz");
     expect(
-      deriveState({ facts: facts({ phase: "post-crawl", crawled: 4, total: 4 }), wacz: false, containerRunning: true }),
+      deriveState({ facts: facts({ phase: "post-crawl", crawled: 4, total: 4 }), wacz: false, containerRunning: true, resumable: false }),
     ).toBe("post-crawl");
   });
 });
