@@ -6,7 +6,7 @@ Every `crawl` option, grouped by purpose. Generated from the pinned image:
 docker run --rm webrecorder/browsertrix-crawler:latest crawl --help
 ```
 
-(Captured 2026-08-01 from `:latest`. Regenerate with the command above when you
+(Captured 2026-12-17 from `:latest`, which was 1.15.6. Regenerate with the command above when you
 bump the image — options drift between releases.) In a **YAML config** use the
 long name with the leading `--` stripped, e.g. `--pageExtraDelay` → `pageExtraDelay: 8`.
 Aliases are shown after `/`.
@@ -101,6 +101,7 @@ Aliases are shown after `/`.
 | `serviceWorker` / `sw` | `disabled` | `disabled`, `disabled-if-profile`, `enabled`. |
 | `extraChromeArgs` | `[]` | Extra flags passed to Chrome. |
 | `originOverride` | `[]` | Redirect requests from one origin to another. |
+| `browserStartTimeout` | — | Seconds to wait for the browser to start and connect. Raise on a heavily loaded host. |
 
 ## Politeness: robots & sitemaps
 
@@ -110,6 +111,7 @@ Aliases are shown after `/`.
 | `robotsAgent` | `Browsertrix/1.x` | Extra agent (besides `*`) to check in robots. |
 | `useSitemap` / `sitemap` | — | Discover URLs via `/sitemap.xml` (or a given URL). |
 | `sitemapFromDate` / `sitemapToDate` | — | Filter sitemap URLs by ISO date range. |
+| `sitemapWorkers` | `5` | Sitemaps fetched in parallel. |
 
 ## Rate limiting & failure handling
 
@@ -178,11 +180,12 @@ Explains the "Page possibly rate limited, retrying" behavior we hit (guide §8).
 |---|---|---|
 | `qaSource` | — | WACZ (or multi-WACZ) to QA against. |
 | `qaDebugImageDiff` | — | Write `crawl.png`/`replay.png`/`diff.png` where they differ. |
+| `qaRandom` | false | QA a random sample of pages instead of all; needs `pageLimit`. |
 
 ## Misc
 
 | Option | Default | Notes |
 |---|---|---|
 | `config` | — | Path to a YAML config file (the tidy way to manage options). |
-| `reportSkipped` | false | Write `reports/skippedPages.jsonl` for URLs seen but not queued. |
+| `reportSkipped` | true | Write `reports/skippedPages.jsonl` for URLs seen but not queued. |
 | `driver` | — | Custom crawler driver. |
