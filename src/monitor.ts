@@ -54,6 +54,11 @@ const ABSENT_TICKS = 3;
 export class CrawlMonitor {
   private readonly intervalMs: number;
   private readonly entries = new Map<string, Entry>();
+  /**
+   * Crawls asked to stop whose container has not yet gone. Kept apart from the
+   * entries so a request made before the crawl is watched is not lost.
+   */
+  private readonly stopRequested = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
   private opts: MonitorOptions;
@@ -86,8 +91,23 @@ export class CrawlMonitor {
     this.start();
   }
 
+  /** Note that a stop signal has been sent, so the widget can say so. */
+  requestStop(config: string): void {
+    this.stopRequested.add(config);
+  }
+
+  /** Take back a request whose signal turned out not to reach anything. */
+  clearStop(config: string): void {
+    this.stopRequested.delete(config);
+  }
+
+  isStopping(config: string): boolean {
+    return this.stopRequested.has(config);
+  }
+
   unwatch(config: string): void {
     this.entries.delete(config);
+    this.stopRequested.delete(config);
     if (this.entries.size === 0) this.stop();
   }
 
@@ -171,6 +191,7 @@ export class CrawlMonitor {
         } catch {
           continue;
         }
+        if (this.stopRequested.has(name)) stats.stopping = true;
         e.last = stats;
         if (!TERMINAL.has(stats.state) || stats.containerRunning) e.sawLive = true;
         this.opts.onTick?.(stats, e.target);
@@ -187,6 +208,7 @@ export class CrawlMonitor {
           // repainted, which is how a completed crawl ended up sitting in the
           // widget looking active.
           this.entries.delete(name);
+          this.stopRequested.delete(name);
           if (this.entries.size === 0) this.stop();
         }
       }

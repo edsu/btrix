@@ -6,7 +6,7 @@ Browsertrix Crawler.
 - `btrix_run` — start a crawl for a config. It returns as soon as the crawler is
   up; the crawl continues detached and survives this session.
 - `btrix_status` — read a crawl's state: pages, rates, sizes, failures.
-- `btrix_stop` — stop a running crawl, keeping what it captured so far.
+- `btrix_stop` — ask a running crawl to stop. It saves its place and packages what it has, so it can be resumed later with `btrix_run`. Asking twice does nothing: it is already stopping.
 - `btrix_list` — configs, runs, archives, failed runs, free space.
 - `btrix_view` — serve a finished archive and get a ReplayWeb.page link.
 - `btrix_review` — what a finished crawl actually captured, as candidates to judge.

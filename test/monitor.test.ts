@@ -178,4 +178,51 @@ describe("CrawlMonitor", () => {
     expect(stats.crawled).toBe(4);
     expect(monitor.watched()).toEqual([]);
   });
+
+  describe("stop requests", () => {
+    // The tailer is stubbed so these never ask the real engine anything.
+    const stubRead = (read: Partial<CrawlStats>) => {
+      (monitor as any).entries.get("inkdroid").tailer.read = async () => ({
+        state: "crawling",
+        containerRunning: true,
+        containerKnown: true,
+        ...read,
+      });
+    };
+
+    it("marks stats stopping from the request until the entry settles", async () => {
+      const ticks: CrawlStats[] = [];
+      const onComplete = vi.fn();
+      monitor = new CrawlMonitor({ onTick: (s) => ticks.push(s), onComplete });
+      monitor.watch(target());
+      stubRead({});
+
+      await monitor.tick();
+      expect(ticks.at(-1)?.stopping).toBeFalsy();
+
+      monitor.requestStop("inkdroid");
+      expect(monitor.isStopping("inkdroid")).toBe(true);
+      await monitor.tick();
+      expect(ticks.at(-1)?.stopping).toBe(true);
+
+      // The container exits and the state goes terminal: three agreeing ticks settle it.
+      stubRead({ state: "resumable", containerRunning: false });
+      await monitor.tick();
+      await monitor.tick();
+      await monitor.tick();
+      expect(onComplete).toHaveBeenCalledOnce();
+      expect(monitor.isStopping("inkdroid")).toBe(false);
+    });
+
+    // btrix_status, btrix_run and the /btrix command all call watch() on a
+    // live crawl. If that cleared the flag, the next stop would send a second
+    // SIGTERM and the crawl would lose its saved place.
+    it("keeps the request when a stopping crawl is watched again", () => {
+      monitor = new CrawlMonitor({});
+      monitor.watch(target());
+      monitor.requestStop("inkdroid");
+      monitor.watch(target());
+      expect(monitor.isStopping("inkdroid")).toBe(true);
+    });
+  });
 });

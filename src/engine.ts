@@ -209,12 +209,39 @@ export async function killContainers(ids: string[]): Promise<number> {
 }
 
 /**
- * Stop the crawl for `name`, letting the crawler close its files first so
- * whatever it captured stays readable.
+ * The engine calls `stopCrawl` makes, replaceable so tests can prove which
+ * signal is sent without any chance of reaching a real container.
  */
-export async function stopCrawl(name: string, graceSeconds = 30): Promise<number> {
-  const ids = (await runningCrawls()).filter((c) => c.config === name).map((c) => c.id);
-  return stopContainers(ids, graceSeconds);
+export interface StopIo {
+  bin?: () => Promise<string | undefined>;
+  crawls?: () => Promise<RunningCrawl[]>;
+  run?: (bin: string, args: string[]) => Promise<unknown>;
+}
+
+/**
+ * Ask the crawl for `name` to stop: one SIGTERM, and return at once.
+ *
+ * `docker stop -t N` follows SIGTERM with SIGKILL, and on a big crawl that kill
+ * can land before the crawler has saved its state -- the state a resume reads.
+ * So there is no deadline here: the crawler takes as long as it needs, and the
+ * monitor shows `stopping…` until the container exits. Returns how many
+ * containers were signalled.
+ */
+export async function stopCrawl(name: string, io: StopIo = {}): Promise<number> {
+  const bin = await (io.bin ?? engine)();
+  if (!bin) return 0;
+  const ids = (await (io.crawls ?? runningCrawls)()).filter((c) => c.config === name).map((c) => c.id);
+  const run = io.run ?? ((b: string, args: string[]) => exec(b, args, { timeout: 15_000 }));
+  let signalled = 0;
+  for (const id of ids) {
+    try {
+      await run(bin, ["kill", "--signal", "SIGTERM", id]);
+      signalled++;
+    } catch {
+      // Already gone, or not ours to signal.
+    }
+  }
+  return signalled;
 }
 
 /** Engine availability, for telling the user at startup rather than mid-pull. */

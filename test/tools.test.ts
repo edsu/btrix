@@ -332,3 +332,88 @@ describe("btrix_view's description", () => {
     expect(tool("btrix_view").description).toMatch(/goes to replayweb\.page instead/);
   });
 });
+
+/**
+ * btrix_stop sends one SIGTERM. The crawler needs its time to save its place,
+ * and a second stop that escalated would cut that short, so asking again says
+ * why it will not. The engine is faked: a real `kill` here would hit whatever
+ * crawl happens to be running on the machine.
+ */
+describe("btrix_stop", () => {
+  it("signals once however often it is asked, and explains the second time", async () => {
+    const stopped: string[] = [];
+    const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async (name: string) => {
+        stopped.push(name);
+        return 1;
+      },
+    });
+    const stop = fakeTools.find((t) => t.name === "btrix_stop")!;
+
+    const first = said(await run(stop, {}));
+    expect(first).toContain("can be resumed");
+    expect(monitor.isStopping("site")).toBe(true);
+
+    const second = said(await run(stop, { name: "site" }));
+    expect(second).toContain("already stopping");
+    expect(stopped).toEqual(["site"]);
+  });
+
+  it("does not mark a crawl stopping when nothing was signalled", async () => {
+    const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async () => 0,
+    });
+    const out = said(await run(fakeTools.find((t) => t.name === "btrix_stop")!, {}));
+    expect(out).toContain("Could not stop");
+    expect(monitor.isStopping("site")).toBe(false);
+  });
+
+  it("does not signal again after the crawl is watched, as btrix_status does", async () => {
+    const stopped: string[] = [];
+    const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async (name: string) => {
+        stopped.push(name);
+        return 1;
+      },
+    });
+    const stop = fakeTools.find((t) => t.name === "btrix_stop")!;
+    await run(stop, {});
+    monitor.watch({ config: "site", collection: "site", root: dir });
+    expect(said(await run(stop, {}))).toContain("already stopping");
+    expect(stopped).toEqual(["site"]);
+  });
+
+  it("lets two overlapping stops signal only once", async () => {
+    const stopped: string[] = [];
+    const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async (name: string) => {
+        stopped.push(name);
+        await new Promise((r) => setTimeout(r, 20));
+        return 1;
+      },
+    });
+    const stop = fakeTools.find((t) => t.name === "btrix_stop")!;
+    await Promise.all([run(stop, {}), run(stop, {})]);
+    expect(stopped).toEqual(["site"]);
+  });
+
+  it("clears the stopping flag when the engine call throws, so a retry signals", async () => {
+    let calls = 0;
+    const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async () => {
+        if (++calls === 1) throw new Error("engine down");
+        return 1;
+      },
+    });
+    const stop = fakeTools.find((t) => t.name === "btrix_stop")!;
+    expect(said(await run(stop, {}))).toContain("Could not ask site to stop: engine down");
+    expect(monitor.isStopping("site")).toBe(false);
+    expect(said(await run(stop, {}))).toContain("can be resumed");
+    expect(calls).toBe(2);
+  });
+});

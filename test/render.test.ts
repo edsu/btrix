@@ -37,6 +37,16 @@ const stats = (over: Partial<CrawlStats> = {}): CrawlStats => ({
 });
 
 describe("renderWidget", () => {
+  it("says stopping… while a requested stop has not yet exited", () => {
+    const lines = renderWidget(stats({ stopping: true, containerRunning: true }), plainTheme).join("\n");
+    expect(lines).toContain("stopping…");
+  });
+
+  it("does not say stopping once the container has gone", () => {
+    const lines = renderWidget(stats({ stopping: true, containerRunning: false }), plainTheme).join("\n");
+    expect(lines).not.toContain("stopping…");
+  });
+
   it("states facts and never diagnoses a stall", () => {
     const lines = renderWidget(stats({ sinceLastPage: 4 * 60_000 }), plainTheme).join("\n");
     expect(lines).toContain("no new page 4m");

@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it } from "vitest";
-import { configFromContainer, engine, isCrawlerImage, resetEngineCache } from "../src/engine.ts";
+import { configFromContainer, engine, isCrawlerImage, resetEngineCache, stopCrawl } from "../src/engine.ts";
 
 describe("isCrawlerImage", () => {
   it("matches the image whatever tag it carries", () => {
@@ -85,5 +85,61 @@ describe("configFromContainer", () => {
   });
   it("finds nothing in a resumed crawl without a label", () => {
     expect(configFromContainer(resumed, "")).toBeUndefined();
+  });
+});
+
+/**
+ * Stopping is one SIGTERM and no wait. `docker stop -t 30` follows SIGTERM with
+ * SIGKILL, and that kill can land before the crawler has saved its state, which
+ * is the state a resume needs. These tests hand `stopCrawl` fakes for the
+ * engine, so none of them can touch a real container.
+ */
+describe("stopCrawl", () => {
+  const fake = (crawls: { id: string; config?: string }[]) => {
+    const calls: [string, string[]][] = [];
+    return {
+      calls,
+      io: {
+        bin: async () => "fake-engine",
+        crawls: async () => crawls,
+        run: async (bin: string, args: string[]) => {
+          calls.push([bin, args]);
+        },
+      },
+    };
+  };
+
+  it("sends SIGTERM with kill, and never stop or a bare kill", async () => {
+    const { calls, io } = fake([{ id: "abc", config: "site" }]);
+    expect(await stopCrawl("site", io)).toBe(1);
+    expect(calls).toEqual([["fake-engine", ["kill", "--signal", "SIGTERM", "abc"]]]);
+  });
+
+  it("signals only the containers crawling that config", async () => {
+    const { calls, io } = fake([
+      { id: "a", config: "site" },
+      { id: "b", config: "other" },
+      { id: "c", config: "site" },
+    ]);
+    expect(await stopCrawl("site", io)).toBe(2);
+    expect(calls.map(([, a]) => a[3])).toEqual(["a", "c"]);
+  });
+
+  it("counts only the containers that took the signal", async () => {
+    const { io } = fake([{ id: "a", config: "site" }]);
+    expect(
+      await stopCrawl("site", {
+        ...io,
+        run: async () => {
+          throw new Error("no such container");
+        },
+      }),
+    ).toBe(0);
+  });
+
+  it("does nothing without an engine", async () => {
+    const { calls, io } = fake([{ id: "a", config: "site" }]);
+    expect(await stopCrawl("site", { ...io, bin: async () => undefined })).toBe(0);
+    expect(calls).toEqual([]);
   });
 });

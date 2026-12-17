@@ -210,6 +210,12 @@ function runsWith(store: Store, config: string, collection: string): string[] {
   return runsFor(store, config).filter((r) => fs.existsSync(path.join(r, "collections", collection)));
 }
 
+/** The engine calls `btrix_stop` depends on. */
+export interface StopOps {
+  runningCrawls: () => Promise<{ id: string; config?: string }[]>;
+  stopCrawl: (name: string) => Promise<number>;
+}
+
 /**
  * The store is passed as an accessor, not a value: `--dir` is not parsed until
  * session_start, well after the factory registers these tools, so capturing a
@@ -221,6 +227,9 @@ export function createTools(
   getLegacy: () => string | undefined = () => undefined,
   servers?: ReplayServers,
   browser?: ScratchBrowser,
+  // The engine calls btrix_stop makes. Tests substitute these: a real `kill`
+  // there would signal whatever crawl is running on the machine.
+  engineOps: StopOps = { runningCrawls, stopCrawl },
 ): ToolDefinition<any, any, any>[] {
   const runTool = defineTool({
     name: "btrix_run",
@@ -324,8 +333,17 @@ export function createTools(
       while (Date.now() < deadline) {
         if (signal?.aborted) {
           // Graceful even here: the crawler may already have written something.
-          await stopCrawl(config, 10);
-          return text(`Cancelled; stopped the ${config} crawl. Partial output is in ${runDir}.`);
+          // Marked like any other stop, or a later btrix_stop would signal twice;
+          // and no signal at all if one is already on its way.
+          if (!monitor.isStopping(config)) {
+            monitor.requestStop(config);
+            try {
+              if (!(await engineOps.stopCrawl(config))) monitor.clearStop(config);
+            } catch {
+              monitor.clearStop(config);
+            }
+          }
+          return text(`Cancelled; asked the ${config} crawl to stop. Whatever it captured is kept in ${runDir}.`);
         }
         const stats = await monitor.stats(target);
         if (stats.crawled > 0 || stats.total > 0) {
@@ -766,8 +784,8 @@ export function createTools(
     name: "btrix_stop",
     label: "Stop crawl",
     description:
-      "Stop a running crawl. The crawler is asked to shut down and given time to close its files, so whatever " +
-      "it captured so far stays usable and is kept. Use when a crawl is taking far longer than intended, is " +
+      "Ask a running crawl to stop, once. The crawler finishes the pages it has open, saves its place and " +
+      "packages what it has; the crawl can be resumed later with btrix_run. Asking again does nothing. Use when a crawl is taking far longer than intended, is " +
       "being rate-limited hard, or was started with the wrong scope.",
     promptSnippet: "Stop a running Browsertrix crawl",
     parameters: Type.Object({
@@ -776,7 +794,7 @@ export function createTools(
       ),
     }),
     async execute(_id, params) {
-      const running = (await runningCrawls()).map((c) => c.config).filter((n): n is string => !!n);
+      const running = (await engineOps.runningCrawls()).map((c) => c.config).filter((n): n is string => !!n);
       if (!running.length) return text("No crawl is running.");
 
       let name: string | undefined;
@@ -792,11 +810,29 @@ export function createTools(
         name = running[0];
       }
 
-      const stopped = await stopCrawl(name!);
-      if (!stopped) return text(`Could not stop ${name}; it may have finished on its own.`);
+      // A second signal gains nothing and risks the saved place: the crawler
+      // treats a repeat SIGTERM as "exit now".
+      if (monitor.isStopping(name!)) {
+        return text(`${name} is already stopping. Let it finish: stopping it harder would lose its saved place.`);
+      }
+      // Mark before awaiting, so an overlapping call sees it and cannot signal too.
+      monitor.requestStop(name!);
+      let stopped: number;
+      try {
+        stopped = await engineOps.stopCrawl(name!);
+      } catch (err) {
+        // Nothing was signalled (a throw can only precede the kill), so the
+        // flag must not claim otherwise and block a retry.
+        monitor.clearStop(name!);
+        return text(`Could not ask ${name} to stop: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!stopped) {
+        monitor.clearStop(name!);
+        return text(`Could not stop ${name}; it may have finished on its own.`);
+      }
       return text(
-        `Stopped ${name}. The crawler was given time to close its files, so the pages it had already captured ` +
-          "are intact — btrix will report where they ended up once the container exits.",
+        `Asked ${name} to stop. It finishes the pages it has open, saves its place and packages what it has; ` +
+          "the widget shows stopping… until then. It can be resumed later with btrix_run.",
       );
     },
   });

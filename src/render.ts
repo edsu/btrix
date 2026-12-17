@@ -111,7 +111,11 @@ export function renderWidget(s: CrawlStats, theme: ThemeLike = plainTheme, opts:
   const head: string[] = [
     theme.fg("accent", "btrix"),
     theme.fg("border", "│"),
-    theme.fg(STATE_COLOR[s.state], STATE_LABEL[s.state]),
+    // While a stop is winding down the state is still "crawling" or "merging",
+    // which reads as the stop being ignored. Say what is happening instead.
+    s.stopping && s.containerRunning
+      ? theme.fg("warning", "stopping…")
+      : theme.fg(STATE_COLOR[s.state], STATE_LABEL[s.state]),
     theme.fg("text", label(s)),
   ];
 
