@@ -87,3 +87,18 @@ describe("a finished crawl does not read as an active one", () => {
     ).toBe("post-crawl");
   });
 });
+
+describe("deriveState and the crawler's own limits", () => {
+  // A crawl that hit sizeLimit or the failed-page limit writes a WACZ, but it
+  // is not complete and a resume would stop again at once.
+  it("calls a size- or failed-limit stop stopped, even with a WACZ", () => {
+    for (const interruptReason of [1, 3]) {
+      expect(
+        deriveState({ facts: facts({ crawled: 4, interruptReason }), wacz: true, containerRunning: false, resumable: false }),
+      ).toBe("stopped");
+    }
+    expect(
+      deriveState({ facts: facts({ crawled: 4, interruptReason: 6 }), wacz: true, containerRunning: false, resumable: false }),
+    ).toBe("done");
+  });
+});

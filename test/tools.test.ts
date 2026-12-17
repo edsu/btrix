@@ -403,6 +403,37 @@ describe("btrix_stop", () => {
     expect(stopped).toEqual(["site"]);
   });
 
+  // The monitor's flag is in memory, so after a btrix restart only the log
+  // remembers the first signal. A second one would lose the saved state.
+  it("does not signal a crawl whose log says it is already stopping, with no flag set", async () => {
+    writeConfig("site", "collection: exp\nseeds: []\n");
+    const logs = path.join(store.runsDir, "site-20261217T023650", "collections/exp/logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const line = (context: string, message: string, details: object = {}) =>
+      JSON.stringify({ timestamp: "2026-12-17T02:38:00.000Z", logLevel: "info", context, message, details });
+    fs.writeFileSync(
+      path.join(logs, "20261217023650709.log"),
+      [
+        line("general", "Browsertrix-Crawler 1.14.3 (with warcio.js 2.4.7)"),
+        line("crawlStatus", "Crawl statistics", { crawled: 3, total: 9 }),
+        line("general", "Crawler interrupted: (reason: 0), gracefully finishing current pages"),
+      ].join("\n") + "\n",
+    );
+    const live = new CrawlMonitor({ isCrawlRunning: async () => true });
+    const stopped: string[] = [];
+    const fakeTools = createTools(live, () => store, undefined, undefined, undefined, {
+      runningCrawls: async () => [{ id: "x1", config: "site" }],
+      stopCrawl: async (name: string) => {
+        stopped.push(name);
+        return 1;
+      },
+    });
+    const out = said(await run(fakeTools.find((t) => t.name === "btrix_stop")!, {}));
+    live.dispose();
+    expect(out).toContain("already stopping");
+    expect(stopped).toEqual([]);
+  });
+
   it("clears the stopping flag when the engine call throws, so a retry signals", async () => {
     let calls = 0;
     const fakeTools = createTools(monitor, () => store, undefined, undefined, undefined, {
@@ -456,14 +487,14 @@ describe("btrix_run resume", () => {
   };
 
   /** A stopped run in the store, newer runs first by name. */
-  function stoppedRun(stamp: string, opts: { banner?: boolean; config?: string } = {}): string {
+  function stoppedRun(stamp: string, opts: { banner?: boolean; config?: string; version?: string } = {}): string {
     const root = path.join(store.runsDir, `site-${stamp}`);
     fs.mkdirSync(path.join(root, "collections/exp/logs"), { recursive: true });
     fs.mkdirSync(path.join(root, "collections/exp/crawls"), { recursive: true });
     fs.mkdirSync(path.join(root, "config"), { recursive: true });
     fs.writeFileSync(path.join(root, "config/site.yaml"), opts.config ?? "collection: exp\nseeds: []\n");
     const lines = [
-      ...(opts.banner === false ? [] : [logLine("Browsertrix-Crawler 1.14.3 (with warcio.js 2.4.7)")]),
+      ...(opts.banner === false ? [] : [logLine(`Browsertrix-Crawler ${opts.version ?? "1.14.3"} (with warcio.js 2.4.7)`)]),
       logLine("Crawl statistics"),
     ].join("\n");
     fs.writeFileSync(path.join(root, "collections/exp/logs/20261217023650709.log"), lines + "\n");
@@ -481,6 +512,9 @@ describe("btrix_run resume", () => {
       isCrawlRunning: async () => false,
       spawnRunner: (args, options) => {
         spawned.push({ args, env: options.env });
+        // A resumed crawler starts a log newer than the state file; the
+        // startup wait looks for it before saying the crawl resumed.
+        if (args[3]) fs.writeFileSync(path.join(args[1]!, "collections/exp/logs/20261217040000000.log"), "");
         return { unref: () => undefined, on: () => undefined };
       },
     });
@@ -494,6 +528,7 @@ describe("btrix_run resume", () => {
     const out = said(await runSite());
     expect(out).toContain("Resume it");
     expect(out).toContain("start over");
+    expect(out).toContain("failed before the stop stay failed");
     expect(out).not.toContain("config has changed");
     expect(spawned).toEqual([]);
     expect(runDirs()).toEqual(["site-20261217T023650"]);
@@ -524,10 +559,36 @@ describe("btrix_run resume", () => {
     expect(monitor.isStopping("site")).toBe(false);
   });
 
+  it("offers the stopped run even after the store's config renamed its collection", async () => {
+    stoppedRun("20261217T023650");
+    writeConfig("site", "collection: renamed\nseeds: []\n");
+    const out = said(await runSite());
+    expect(out).toContain("Resume it");
+    expect(out).toContain("config has changed");
+    expect(spawned).toEqual([]);
+  });
+
+  it("will not resume while the monitor is still finishing the stop", async () => {
+    const root = stoppedRun("20261217T023650");
+    monitor.finishing = (r: string) => r === root;
+    const out = said(await runSite({ mode: "resume" }));
+    expect(out).toContain("still finishing its stop");
+    expect(spawned).toEqual([]);
+    expect(readOutcomeMarker(root)).toBeUndefined();
+  });
+
   it("will not resume when the logs do not record a version", async () => {
     stoppedRun("20261217T023650", { banner: false });
     const out = said(await runSite({ mode: "resume" }));
     expect(out).toContain("version");
+    expect(spawned).toEqual([]);
+  });
+
+  // The version is read from a log file and becomes an image tag.
+  it("will not resume with a logged version that is not a plain image tag", async () => {
+    stoppedRun("20261217T023650", { version: "1.14.3/../evil$(x)" });
+    const out = said(await runSite({ mode: "resume" }));
+    expect(out).toContain("not a crawler version");
     expect(spawned).toEqual([]);
   });
 
@@ -554,5 +615,102 @@ describe("btrix_run resume", () => {
     monitor.requestStop("site");
     await runSite();
     expect(monitor.isStopping("site")).toBe(false);
+  });
+});
+
+/**
+ * The startup wait on a resume, read through the real tailer. The stopped
+ * run's logs already report pages, so "the logs show progress" is not proof the
+ * resumed container exists; only the engine is faked here.
+ */
+describe("btrix_run resume startup", () => {
+  const STATE = "collections/exp/crawls/20261217023801053-x-exp.yaml";
+  const line = (context: string, message: string, details: object = {}) =>
+    JSON.stringify({ timestamp: "2026-12-17T02:38:00.000Z", logLevel: "info", context, message, details });
+  const stateText =
+    "state:\n  finished:\n    - a\n  queued:\n    - '{\"url\":\"http://x/p\"}'\n  pending: []\n  failed: []\n";
+
+  let live: CrawlMonitor;
+  let launched: boolean;
+  let containerUp: boolean;
+  let root: string;
+
+  beforeEach(() => {
+    writeConfig("site", "collection: exp\nseeds: []\n");
+    root = path.join(store.runsDir, "site-20261217T023650");
+    fs.mkdirSync(path.join(root, "collections/exp/logs"), { recursive: true });
+    fs.mkdirSync(path.join(root, "collections/exp/crawls"), { recursive: true });
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config/site.yaml"), "collection: exp\nseeds: []\n");
+    fs.writeFileSync(
+      path.join(root, "collections/exp/logs/20261217023650709.log"),
+      [
+        line("general", "Browsertrix-Crawler 1.14.3 (with warcio.js 2.4.7)"),
+        line("crawlStatus", "Crawl statistics", { crawled: 13, total: 16 }),
+        line("general", "Crawler interrupted: (reason: 6), gracefully finishing current pages"),
+      ].join("\n") + "\n",
+    );
+    fs.writeFileSync(path.join(root, STATE), stateText);
+    launched = false;
+    containerUp = false;
+    live = new CrawlMonitor({ isCrawlRunning: async () => launched && containerUp });
+  });
+
+  afterEach(() => live.dispose());
+
+  const toolsWith = (spawnRunner: (args: string[]) => { unref(): void; on(e: "exit", l: (c: number | null, s: NodeJS.Signals | null) => void): unknown }) =>
+    createTools(live, () => store, undefined, undefined, undefined, {
+      engineStatus: async () => ({ usable: true, bin: "docker" }),
+      isCrawlRunning: async () => launched && containerUp,
+      spawnRunner: (args) => {
+        launched = true;
+        return spawnRunner(args);
+      },
+    });
+  const resume = (t: ReturnType<typeof createTools>) =>
+    run(t.find((x) => x.name === "btrix_run")!, { config: "site", mode: "resume" });
+  /** A runner that fails before any container comes up, as a failed image pull does. */
+  const failing = () => ({ unref: () => undefined, on: (_e: "exit", l: (c: number | null, s: NodeJS.Signals | null) => void) => l(125, null) });
+
+  it("reports a failed launch, naming the pinned version, instead of claiming it resumed", async () => {
+    const out = said(await resume(toolsWith(failing)));
+    expect(out).not.toContain("Resumed");
+    expect(out).toContain("exited with code 125");
+    expect(out).toContain("1.14.3");
+    // Not left watched, or a retry would be told the stop is still finishing.
+    expect(live.finishing(root)).toBe(false);
+    expect(live.watched()).toEqual([]);
+  });
+
+  it("reports a state file that vanished before the runner read it", async () => {
+    const out = said(
+      await resume(
+        toolsWith(() => {
+          fs.rmSync(path.join(root, STATE));
+          return failing();
+        }),
+      ),
+    );
+    expect(out).not.toContain("Resumed");
+    expect(out).toContain("1.14.3");
+  });
+
+  it("says it resumed once the new run's container and log are there", async () => {
+    const out = said(
+      await resume(
+        toolsWith(() => {
+          containerUp = true;
+          fs.writeFileSync(
+            path.join(root, "collections/exp/logs/20261217040000000.log"),
+            [
+              line("general", "Browsertrix-Crawler 1.14.3 (with warcio.js 2.4.7)"),
+              line("crawlStatus", "Crawl statistics", { crawled: 13, total: 16 }),
+            ].join("\n") + "\n",
+          );
+          return { unref: () => undefined, on: () => undefined };
+        }),
+      ),
+    );
+    expect(out).toContain("Resumed site");
   });
 });

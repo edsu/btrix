@@ -78,7 +78,7 @@ describe("stateHasWork", () => {
 describe("resumePoint", () => {
   it("returns the state file relative to the run", () => {
     const root = newRun("r", { reason: 6 });
-    expect(resumePoint(root, "exp")).toEqual({ root, stateFile: STATE_FILE });
+    expect(resumePoint(root, "exp")).toEqual({ root, collection: "exp", stateFile: STATE_FILE });
   });
 
   it("is undefined when a newer log shows a run already resumed from this state", () => {
@@ -148,11 +148,20 @@ describe("interruptReason", () => {
     expect(interruptReason(root, "exp")).toBe(2);
   });
 
-  it("does not see an interrupt line beyond the last 256 KiB", () => {
+  // The interrupt line comes early in the stop, and the open pages and WACZ
+  // packaging can log a great deal after it.
+  it("finds an interrupt line far from the end of a long log", () => {
     const filler = logLine("x".repeat(1000));
-    const lines = Array.from({ length: 400 }, () => filler);
+    const lines = Array.from({ length: 1200 }, () => filler);
     const root = newRun("r", { logLines: [interrupt(1), ...lines] });
-    expect(interruptReason(root, "exp")).toBeUndefined();
+    expect(interruptReason(root, "exp")).toBe(1);
+  });
+
+  it("reads a line split across chunk boundaries", () => {
+    // Lines of awkward lengths, so some cross every chunk boundary.
+    const lines = Array.from({ length: 900 }, (_, i) => logLine("y".repeat(997 + (i % 7))));
+    const root = newRun("r", { logLines: [...lines, interrupt(3), ...lines] });
+    expect(interruptReason(root, "exp")).toBe(3);
   });
 
   it("is undefined with no logs", () => {
@@ -170,10 +179,36 @@ describe("findResumable", () => {
   it("returns the newest run when it is resumable", () => {
     const root = path.join(store.runsDir, "cfg-20261217T100000");
     makeRun(root, { reason: 6 });
-    expect(findResumable(store, "cfg", "exp")).toEqual({ root, stateFile: STATE_FILE });
+    expect(findResumable(store, "cfg", "exp")).toEqual({ root, collection: "exp", stateFile: STATE_FILE });
   });
 
   it("is undefined with no runs", () => {
     expect(findResumable(store, "cfg", "exp")).toBeUndefined();
+  });
+
+  // inventory, activeRun and the tailer all use the newest run that has the
+  // collection, so an attempt that died before creating one must not hide
+  // the stopped run from the offer.
+  it("skips a newer run that never created the collection", () => {
+    const root = path.join(store.runsDir, "cfg-20261216T100000");
+    makeRun(root, { reason: 6 });
+    fs.mkdirSync(path.join(store.runsDir, "cfg-20261217T100000"), { recursive: true });
+    expect(findResumable(store, "cfg", "exp")?.root).toBe(root);
+  });
+
+  // The run's own config copy says which collection it wrote; the store's
+  // config may have been edited since.
+  it("reads the collection from the run's own copy of the config", () => {
+    const root = path.join(store.runsDir, "cfg-20261217T100000");
+    makeRun(root, { reason: 6 });
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(path.join(root, "config", "cfg.yaml"), "collection: exp\n");
+    expect(findResumable(store, "cfg", "renamed")).toEqual({ root, collection: "exp", stateFile: STATE_FILE });
+  });
+
+  it("falls back to the store's collection when the run has no config copy", () => {
+    const root = path.join(store.runsDir, "cfg-20261217T100000");
+    makeRun(root, { reason: 6 });
+    expect(findResumable(store, "cfg", "exp")?.collection).toBe("exp");
   });
 });

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
+  inventoryForModel,
   nextStepHint,
   overviewLines,
   plainTheme,
@@ -9,8 +10,11 @@ import {
   renderInventory,
   renderWidget,
   startupLines,
+  summaryHeadline,
   supportsUnicode,
+  sweptNames,
 } from "../src/render.ts";
+import type { Outcome } from "../src/finish.ts";
 import type { CrawlStats } from "../src/stats.ts";
 import { humanBytes, humanDuration } from "../src/sizes.ts";
 
@@ -296,6 +300,24 @@ describe("startupLines", () => {
     expect(banner()).not.toContain("while btrix was closed");
   });
 
+  // A sweep that settles a stopped crawl has not produced a finished archive.
+  it("lists swept stopped crawls as stopped, not as finished", () => {
+    const outcomes: Outcome[] = [
+      { kind: "promoted", dest: "/s/out/done.wacz", message: "" },
+      { kind: "promoted", resumable: true, dest: "/s/out/paused.wacz", message: "" },
+      { kind: "promoted", stoppedBy: "size-limit", dest: "/s/out/big.wacz", message: "" },
+      { kind: "failed", message: "" },
+    ];
+    const names = sweptNames(outcomes);
+    expect(names.promoted).toEqual(["done.wacz"]);
+    expect(names.stopped).toEqual(["paused.wacz (can resume)", "big.wacz (hit its size limit)"]);
+
+    const out = banner(names);
+    expect(out).toContain("1 archive finished while btrix was closed, now in out/ — done.wacz");
+    expect(out).toContain("2 crawls stopped while btrix was closed — paused.wacz (can resume), big.wacz (hit its size limit)");
+    expect(out).not.toMatch(/finished[^\n]*paused/);
+  });
+
   it("greets, and says what this is", () => {
     const out = banner({ model: "store /w/btrix · anthropic/claude-opus-5" });
     expect(out).toContain("btrix");
@@ -545,8 +567,37 @@ describe("renderInventory archives", () => {
     expect(out).toContain("(partial)");
   });
 
+  it("says which limit stopped a partial archive", () => {
+    const out = renderInventory({ ...base, archives: [arch({ partial: true, stoppedBy: "failed-limit" })] }, plainTheme).join("\n");
+    expect(out).toContain("(partial: hit its failed-page limit)");
+    expect(inventoryForModel({ ...base, archives: [arch({ partial: true, stoppedBy: "size-limit" })] })).toContain(
+      "(partial: hit its size limit)",
+    );
+    expect(inventoryForModel({ ...base, archives: [arch({ partial: true })] })).toContain("(partial)");
+  });
+
   it("does not mark a complete archive", () => {
     const out = renderInventory({ ...base, archives: [arch({ pages: { crawled: 3, total: 3 } })] }, plainTheme).join("\n");
     expect(out).not.toContain("(partial)");
+  });
+});
+
+describe("summaryHeadline", () => {
+  const o = (over: Partial<Outcome>): Outcome => ({ kind: "promoted", message: "", ...over });
+  it("calls a stopped crawl stopped, in the warning colour", () => {
+    expect(summaryHeadline(o({ resumable: true }))).toEqual({ colour: "warning", text: "⚠ crawl stopped · can resume" });
+    expect(summaryHeadline(o({ kind: "stopped", resumable: true }))).toEqual({
+      colour: "warning",
+      text: "⚠ crawl stopped · can resume",
+    });
+    expect(summaryHeadline(o({ stoppedBy: "size-limit" }))).toEqual({
+      colour: "warning",
+      text: "⚠ crawl stopped · hit its size limit",
+    });
+  });
+  it("keeps finished and failed as they were", () => {
+    expect(summaryHeadline(o({}))).toEqual({ colour: "success", text: "✓ crawl finished" });
+    expect(summaryHeadline(o({ kind: "failed" }))).toEqual({ colour: "warning", text: "⚠ crawl ended early" });
+    expect(summaryHeadline(undefined)).toEqual({ colour: "success", text: "✓ crawl finished" });
   });
 });

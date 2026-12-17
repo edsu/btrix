@@ -86,6 +86,15 @@ describe("configFromContainer", () => {
   it("finds nothing in a resumed crawl without a label", () => {
     expect(configFromContainer(resumed, "")).toBeUndefined();
   });
+  // Only the key itself: another label whose name ends in "btrix.config" must
+  // not be read as ours.
+  it("does not read a label whose key merely ends in btrix.config", () => {
+    expect(configFromContainer(resumed, "other.btrix.config=evil")).toBeUndefined();
+    expect(configFromContainer(resumed, "map[xbtrix.config:evil]")).toBeUndefined();
+    expect(configFromContainer(resumed, "a=1,btrix.config=site")).toBe("site");
+    expect(configFromContainer(resumed, "map[a:1 btrix.config:site]")).toBe("site");
+    expect(configFromContainer(resumed, "btrix.config=site")).toBe("site");
+  });
 });
 
 /**

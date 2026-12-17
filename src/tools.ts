@@ -41,7 +41,7 @@ import {
 import { PROFILE_UI_PORT, VNC_WEBSOCKET_PORT, type ScratchBrowser } from "./browser.ts";
 import { bundleAvailable, vendorHint, type ReplayServers } from "./serve.ts";
 import { applyRemove, planRemove } from "./remove.ts";
-import { findResumable, loggedFacts } from "./resume.ts";
+import { findResumable, loggedFacts, resumePoint } from "./resume.ts";
 import { readOutcomeMarker, writeOutcomeMarker } from "./outcome.ts";
 import { linesComponent } from "./tui.ts";
 import { humanBytes } from "./sizes.ts";
@@ -357,20 +357,35 @@ export function createTools(
         return text(`${config} has no stopped crawl to resume.`);
       }
       if (resumable) {
-        const facts = loggedFacts(resumable.root, collection);
+        // The run's own collection, which the store's config may since have renamed.
+        const facts = loggedFacts(resumable.root, resumable.collection);
         const drift = configDrifted(resumable.root, file) ? ` ${DRIFT_NOTE}` : "";
         if (!params.mode) {
           return text(
             `${config} was stopped at ${facts.crawled}/${facts.total}. Resume it (mode: resume) or start over ` +
-              `(mode: fresh)? Ask the user.${drift}`,
+              "(mode: fresh)? Ask the user. Pages that failed before the stop stay failed on a resume (the " +
+              `crawler retries a page only while it has retries left); starting over tries them again.${drift}`,
           );
         }
         if (params.mode === "resume") {
+          // The monitor may not have finished the stop yet: its onComplete
+          // promotes the partial archive and writes the outcome marker, and a
+          // resume launched under it would race both.
+          if (monitor.finishing(resumable.root)) {
+            return text(`${config} is still finishing its stop; try again in a moment.`);
+          }
           version = facts.version;
           if (!version) {
             return text(
               `${config} has a stopped crawl, but its logs do not say which crawler version wrote it, so it ` +
                 "cannot be resumed with the same one. Start over (mode: fresh).",
+            );
+          }
+          // It came out of a log file and becomes an image tag in run.sh.
+          if (!/^[\w.+-]+$/.test(version)) {
+            return text(
+              `${config} has a stopped crawl, but its logs name ${JSON.stringify(version)}, which is not a crawler ` +
+                "version btrix can run, so it cannot be resumed. Start over (mode: fresh).",
             );
           }
         }
@@ -394,7 +409,7 @@ export function createTools(
           at: new Date().toISOString(),
         });
       }
-      const target: WatchTarget = { config, collection, root: runDir };
+      const target: WatchTarget = { config, collection: resuming ? resuming.collection : collection, root: runDir };
 
       const logPath = path.join(runDir, "runner.log");
       const out = fs.openSync(logPath, "a");
@@ -442,7 +457,17 @@ export function createTools(
           return text(`Cancelled; asked the ${config} crawl to stop. Whatever it captured is kept in ${runDir}.`);
         }
         const stats = await monitor.stats(target);
-        if (stats.crawled > 0 || stats.total > 0) {
+        // A resume's run directory already holds the stopped run's logs, so
+        // their page counts say nothing about the new container: they are
+        // there during the image pull, and after a pull that failed. It has
+        // started once its container is up and has written a log newer than
+        // the state file, which is also what makes the run stop counting as
+        // resumable from that state. One that ran to completion before this
+        // loop looked (exit 0) has started too.
+        const started = resuming
+          ? (stats.containerRunning || exited?.code === 0) && resumePoint(runDir, target.collection) === undefined
+          : stats.crawled > 0 || stats.total > 0;
+        if (started) {
           return {
             content: [
               {
@@ -463,6 +488,9 @@ export function createTools(
         if (exited && exited.code !== 0 && !stats.containerRunning) {
           const tail = fs.readFileSync(logPath, "utf8").trim().split("\n").slice(-12).join("\n");
           const pinned = resuming ? ` (resuming with crawler ${resuming.version})` : "";
+          // Never seen live, this entry would never settle, and would block
+          // the next resume as "still finishing its stop".
+          if (resuming) monitor.unwatch(config);
           return text(`The runner ${exitDescription(exited)} before crawling started${pinned}:\n\n${tail}`);
         }
         await sleep(1_500);
@@ -909,10 +937,24 @@ export function createTools(
 
       // A second signal gains nothing and risks the saved place: the crawler
       // treats a repeat SIGTERM as "exit now".
-      if (monitor.isStopping(name!)) {
-        return text(`${name} is already stopping. Let it finish: stopping it harder would lose its saved place.`);
+      const already = `${name} is already stopping. Let it finish: stopping it harder would lose its saved place.`;
+      if (monitor.isStopping(name!)) return text(already);
+      // The flag above lives in memory and is gone after a btrix restart; the
+      // crawler's log still says it was interrupted. The poll loop's last
+      // reading where there is one, so a watched crawl's log is not read twice.
+      const target = resolveTarget(getStore(), monitor, name!, getLegacy());
+      if (target) {
+        let stopping = false;
+        try {
+          stopping = !!(monitor.lastStats(target) ?? (await monitor.stats(target))).stopping;
+        } catch {
+          // No reading: fall through to the monitor's flag alone.
+        }
+        if (stopping) return text(already);
       }
-      // Mark before awaiting, so an overlapping call sees it and cannot signal too.
+      // Checked again: an overlapping call may have signalled while this one
+      // read the log. Mark before awaiting, so a later call sees it too.
+      if (monitor.isStopping(name!)) return text(already);
       monitor.requestStop(name!);
       let stopped: number;
       try {

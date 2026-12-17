@@ -23,6 +23,8 @@ export interface MonitorOptions {
   onTick?: (stats: CrawlStats, target: WatchTarget) => void;
   /** Called once when a crawl we saw running reaches a terminal state. */
   onComplete?: (stats: CrawlStats, target: WatchTarget) => void | Promise<void>;
+  /** Whether a config's container is up. Defaults to asking the engine; tests substitute it. */
+  isCrawlRunning?: (config: string) => Promise<boolean | undefined>;
 }
 
 interface Entry {
@@ -82,13 +84,17 @@ export class CrawlMonitor {
     } else {
       this.entries.set(target.config, {
         target,
-        tailer: new CrawlTailer(target.collection, target.root, target.config),
+        tailer: this.tailer(target),
         sawLive: false,
         absent: 0,
         settled: false,
       });
     }
     this.start();
+  }
+
+  private tailer(target: WatchTarget): CrawlTailer {
+    return new CrawlTailer(target.collection, target.root, target.config, this.opts.isCrawlRunning);
   }
 
   /** Note that a stop signal has been sent, so the widget can say so. */
@@ -109,6 +115,15 @@ export class CrawlMonitor {
     this.entries.delete(config);
     this.stopRequested.delete(config);
     if (this.entries.size === 0) this.stop();
+  }
+
+  /**
+   * Whether a crawl in `root` has been seen running and has not yet settled:
+   * its container may be gone, but `onComplete` has yet to run or finish.
+   * An entry never seen live is not counted; it will never settle.
+   */
+  finishing(root: string): boolean {
+    return [...this.entries.values()].some((e) => e.target.root === root && e.sawLive);
   }
 
   watched(): WatchTarget[] {
@@ -133,7 +148,7 @@ export class CrawlMonitor {
   async stats(target: WatchTarget): Promise<CrawlStats> {
     const existing = this.entries.get(target.config);
     if (existing && existing.target.root === target.root) return existing.tailer.read();
-    return new CrawlTailer(target.collection, target.root, target.config).read();
+    return this.tailer(target).read();
   }
 
   /**
@@ -206,10 +221,14 @@ export class CrawlMonitor {
           await this.opts.onComplete?.(stats, e.target);
           // Stop polling it. A finished crawl left in the loop keeps getting
           // repainted, which is how a completed crawl ended up sitting in the
-          // widget looking active.
-          this.entries.delete(name);
-          this.stopRequested.delete(name);
-          if (this.entries.size === 0) this.stop();
+          // widget looking active. Unless it was watched again while
+          // onComplete ran -- a resume launched straight after the stop
+          // either replaced the entry or un-settled it, and that crawl is live.
+          if (this.entries.get(name) === e && e.settled) {
+            this.entries.delete(name);
+            this.stopRequested.delete(name);
+            if (this.entries.size === 0) this.stop();
+          }
         }
       }
     } finally {

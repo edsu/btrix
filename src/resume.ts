@@ -11,11 +11,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { foldLines, parseInterruptReason, type LogFacts } from "./log.ts";
-import { runsFor, type Store } from "./store.ts";
+import { collectionFor, runsFor, type Store } from "./store.ts";
 
 export interface ResumePoint {
   /** The run directory. */
   root: string;
+  /** The collection the run wrote, from its own copy of the config. */
+  collection: string;
   /** State file path relative to `root`, as run.sh's fourth argument wants it. */
   stateFile: string;
 }
@@ -26,7 +28,7 @@ export interface ResumePoint {
  */
 export const UNRESUMABLE_REASONS: ReadonlySet<number> = new Set([1, 3]);
 
-const TAIL_BYTES = 256 * 1024;
+const CHUNK_BYTES = 64 * 1024;
 
 /** Entries of `dir` whose names begin with exactly 17 digits, newest first. */
 function stamped(dir: string, ext: string): string[] {
@@ -43,41 +45,58 @@ function stamped(dir: string, ext: string): string[] {
 
 const stampOf = (name: string): string => name.slice(0, 17);
 
-/** The last `TAIL_BYTES` of a file, as text. The cut may fall mid-line. */
-function tail(file: string): string {
+/**
+ * Call `each` with every complete line of a file, read a chunk at a time so a
+ * long log is never held as one string. Synchronous, as `resumePoint`'s
+ * callers are.
+ */
+function eachLine(file: string, each: (line: string) => void): void {
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, TAIL_BYTES);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    return buf.toString("utf8");
+    const buf = Buffer.alloc(CHUNK_BYTES);
+    // Bytes, not text, carried between chunks: a chunk can end mid-character.
+    let rest = Buffer.alloc(0);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, CHUNK_BYTES, null);
+      if (n === 0) break;
+      let data = Buffer.concat([rest, buf.subarray(0, n)]);
+      let nl: number;
+      while ((nl = data.indexOf(0x0a)) !== -1) {
+        each(data.subarray(0, nl).toString("utf8"));
+        data = data.subarray(nl + 1);
+      }
+      rest = Buffer.from(data);
+    }
+    if (rest.length) each(rest.toString("utf8"));
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** Why the newest log says the crawl was interrupted, read from its last 256 KiB. */
+/**
+ * Why the newest log says the crawl was interrupted. The whole log is read:
+ * the line comes at the start of a stop, and finishing the open pages and
+ * packaging the WACZ can log a great deal after it. The last match wins.
+ */
 export function interruptReason(runRoot: string, collection: string): number | undefined {
   const logsDir = path.join(runRoot, "collections", collection, "logs");
   const newest = stamped(logsDir, ".log")[0];
   if (!newest) return undefined;
-  let text: string;
+  let reason: number | undefined;
   try {
-    text = tail(path.join(logsDir, newest));
+    eachLine(path.join(logsDir, newest), (line) => {
+      // Cheap test first: most lines are not the one wanted.
+      if (!line.includes("Crawler interrupted")) return;
+      let message: unknown;
+      try {
+        message = (JSON.parse(line) as { message?: unknown }).message;
+      } catch {
+        return; // torn, or not JSON
+      }
+      if (typeof message === "string") reason = parseInterruptReason(message) ?? reason;
+    });
   } catch {
     return undefined;
-  }
-  let reason: number | undefined;
-  for (const line of text.split("\n")) {
-    let message: unknown;
-    try {
-      message = (JSON.parse(line) as { message?: unknown }).message;
-    } catch {
-      continue; // blank, or the tail began mid-line
-    }
-    if (typeof message !== "string") continue;
-    reason = parseInterruptReason(message) ?? reason;
   }
   return reason;
 }
@@ -109,13 +128,33 @@ export function resumePoint(runRoot: string, collection: string): ResumePoint | 
   const reason = interruptReason(runRoot, collection);
   if (reason !== undefined && UNRESUMABLE_REASONS.has(reason)) return undefined;
 
-  return { root: runRoot, stateFile: path.posix.join("collections", collection, "crawls", state) };
+  return { root: runRoot, collection, stateFile: path.posix.join("collections", collection, "crawls", state) };
 }
 
-/** The newest run for `config`, if it is resumable. */
+/**
+ * The collection a run wrote: from its own copy of the config, which is what
+ * the crawler was given, falling back to the store's current `collection:`.
+ */
+function runCollection(runRoot: string, config: string, fallback: string): string {
+  for (const ext of [".yaml", ".yml"]) {
+    const copy = path.join(runRoot, "config", `${config}${ext}`);
+    if (fs.existsSync(copy)) return collectionFor(copy, fallback);
+  }
+  return fallback;
+}
+
+/**
+ * The newest run for `config` that has its collection directory, if it is
+ * resumable. The same run the inventory, `activeRun` and the tailer show, so
+ * the offer and the display agree; a newer attempt that died before creating
+ * its collection does not hide it.
+ */
 export function findResumable(store: Store, config: string, collection: string): ResumePoint | undefined {
-  const newest = runsFor(store, config)[0];
-  return newest ? resumePoint(newest, collection) : undefined;
+  for (const root of runsFor(store, config)) {
+    const coll = runCollection(root, config, collection);
+    if (fs.existsSync(path.join(root, "collections", coll))) return resumePoint(root, coll);
+  }
+  return undefined;
 }
 
 /**

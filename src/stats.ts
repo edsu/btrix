@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { readConfig } from "./config.ts";
 import { isCrawlRunning } from "./engine.ts";
 import { promotedArchive } from "./outcome.ts";
-import { resumePoint } from "./resume.ts";
+import { resumePoint, UNRESUMABLE_REASONS } from "./resume.ts";
 import { type CrawlPhase, emptyFacts, foldLine, type LogFacts, type PendingPage } from "./log.ts";
 import { dirSize, fileSize, freeSpace } from "./sizes.ts";
 
@@ -32,7 +32,7 @@ export type CrawlState =
   | "post-crawl" // finished fetching, merging CDX
   | "generating-wacz"
   | "done" // WACZ on disk
-  | "stopped" // no container, no WACZ — died or was killed
+  | "stopped" // no container, and no WACZ (died or was killed) or a limit it cannot resume past
   | "resumable"; // no container, and a saved crawl state with work left in it
 
 export interface CrawlStats {
@@ -56,7 +56,11 @@ export interface CrawlStats {
   limitHit: boolean;
   /** Which of the crawler's own limits ended the run, from its interrupt reason. */
   stoppedBy?: "size-limit" | "failed-limit";
-  /** A stop has been asked for and the crawler is still winding down. Set by the monitor. */
+  /**
+   * The crawler is winding down after an interrupt: its container is up and
+   * its current run logged "Crawler interrupted". Read from the log so it
+   * survives a btrix restart; the monitor also sets it from a stop it sent.
+   */
   stopping?: boolean;
   warnings: number;
   errors: number;
@@ -115,15 +119,23 @@ export class CrawlTailer {
   private sizes: { archive?: number; profile?: number; wacz?: number; free?: number; at: number } = { at: 0 };
   /** Resolved once and memoized; `undefined` inside means "not looked up yet". */
   private screencast: { port?: number } | undefined;
+  /** Asks the engine whether the crawl's container is up. Tests substitute it. */
+  private readonly isRunning: (config: string) => Promise<boolean | undefined>;
 
   /**
    * `root` is whatever directory holds `collections/` — a run directory under
    * the store, or a legacy/hand-run working directory.
    */
-  constructor(name: string, root: string = process.cwd(), config?: string) {
+  constructor(
+    name: string,
+    root: string = process.cwd(),
+    config?: string,
+    isRunning: (config: string) => Promise<boolean | undefined> = isCrawlRunning,
+  ) {
     this.name = name;
     this.config = config;
     this.root = root;
+    this.isRunning = isRunning;
     this.dir = path.join(root, "collections", name);
   }
 
@@ -273,7 +285,7 @@ export class CrawlTailer {
     // filename from the container's `--config` argument, and a config whose
     // `collection:` differs from its filename is a case the rest of the code
     // goes out of its way to support.
-    const running = await isCrawlRunning(this.config ?? this.name);
+    const running = await this.isRunning(this.config ?? this.name);
     const containerRunning = running === true;
     // Only looked up with nothing running, so a live crawl pays nothing for it.
     const resumable = !containerRunning && !!resumePoint(this.root, this.name);
@@ -293,6 +305,10 @@ export class CrawlTailer {
       pageLimit: f.pageLimit,
       limitHit: f.limitHit,
       stoppedBy: f.interruptReason === 1 ? "size-limit" : f.interruptReason === 3 ? "failed-limit" : undefined,
+      // The crawler logs the interrupt as soon as the signal lands, and the
+      // banner of a new run clears it, so this is the current run stopping.
+      // A second SIGTERM now would make it exit without saving its state.
+      ...(containerRunning && f.interruptReason !== undefined ? { stopping: true } : {}),
       warnings: f.warnings,
       errors: f.errors,
       lastProblem: f.lastProblem,
@@ -315,9 +331,10 @@ export class CrawlTailer {
 /**
  * While a container is alive, trust the log's phase. Once nothing is running, a
  * saved crawl state with work left in it means "resumable" — even when a WACZ
- * exists, because a size-limited crawl writes one and can still be continued.
- * Otherwise a WACZ means done, and no WACZ means "stopped", a case the old
- * plugin folded into `done*` alongside `generateWACZ: false`.
+ * exists, because a stopped crawl packages what it has and can still be
+ * continued. A crawl that hit sizeLimit or the failed-page limit is "stopped"
+ * whatever it wrote. Otherwise a WACZ means done, and no WACZ means "stopped",
+ * a case the old plugin folded into `done*` alongside `generateWACZ: false`.
  */
 export function deriveState(o: {
   facts: LogFacts;
@@ -331,6 +348,9 @@ export function deriveState(o: {
   // indefinitely once its archive had been promoted out of the run directory.
   if (!o.containerRunning) {
     if (o.resumable) return "resumable";
+    // sizeLimit and the failed-page limit leave a WACZ behind, but the crawl
+    // is incomplete and a resume would stop again at once.
+    if (o.facts.interruptReason !== undefined && UNRESUMABLE_REASONS.has(o.facts.interruptReason)) return "stopped";
     if (o.wacz) return "done";
     return o.facts.crawled > 0 || o.facts.total > 0 ? "stopped" : "no-stats";
   }

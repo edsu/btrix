@@ -9,8 +9,9 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishRun } from "../src/finish.ts";
 import { buildInventory } from "../src/inventory.ts";
-import { previousDest, readOutcomeMarker } from "../src/outcome.ts";
-import type { CrawlStats } from "../src/stats.ts";
+import { previousDest, readOutcomeMarker, writeOutcomeMarker } from "../src/outcome.ts";
+import { CrawlTailer, type CrawlStats } from "../src/stats.ts";
+import { sweepStranded } from "../src/sweep.ts";
 import { ensureStore, prepareRun, resolveStore, type Store } from "../src/store.ts";
 
 let dir: string;
@@ -322,6 +323,54 @@ describe("stopped and resumed runs", () => {
 
     expect(out.dest).toBe(path.join(store.outDir, `${COLL}.wacz`));
     expect(fs.statSync(stray).size).toBe(77);
+  });
+
+  it("marks a size-limited archive partial, says why, and records the reason", async () => {
+    const root = makeRun({ warcs: true });
+    waczIn(root, 4096);
+    const out = await finish(root, stats({ state: "stopped", stoppedBy: "size-limit" }));
+
+    expect(out.kind).toBe("promoted");
+    expect(out.resumable).toBeUndefined();
+    expect(out.stoppedBy).toBe("size-limit");
+    expect(out.message).toContain("size limit");
+    const sidecar = JSON.parse(fs.readFileSync(out.sidecar!, "utf8"));
+    expect(sidecar.partial).toBe(true);
+    expect(sidecar.stoppedBy).toBe("size-limit");
+    const archive = (await buildInventory(store)).archives.find((a) => a.path === out.dest);
+    expect(archive?.provenance).toMatchObject({ partial: true, stoppedBy: "size-limit" });
+  });
+
+  it("says a failed-page-limit stop hit that limit", async () => {
+    const root = makeRun({ warcs: true });
+    waczIn(root, 4096);
+    const out = await finish(root, stats({ state: "stopped", stoppedBy: "failed-limit" }));
+    expect(out.message).toContain("failed-page limit");
+    expect(JSON.parse(fs.readFileSync(out.sidecar!, "utf8")).partial).toBe(true);
+  });
+
+  // Across the sweep and finishRun: a resumed crawl that finished while btrix
+  // was closed replaces the partial archive its stop left in out/.
+  it("sweeps a resumed run that finished unwatched and replaces its partial archive", async () => {
+    const root = makeRun({ warcs: true });
+    makeResumable(root);
+    waczIn(root, 4096);
+    const first = await finish(root);
+    writeOutcomeMarker(root, { kind: "resuming", dest: first.dest, at: "2026-12-17T03:00:00.000Z" });
+    makeNotResumable(root);
+    waczIn(root, 9000);
+
+    const swept = await sweepStranded(store, {
+      lookup: async () => ({ ok: true, crawls: [] }),
+      finish: async (run) => finishRun(store, run, await new CrawlTailer(run.collection, run.root, run.config, async () => false).read()),
+    });
+
+    expect(swept.promoted).toHaveLength(1);
+    expect(swept.promoted[0]?.dest).toBe(first.dest);
+    expect(outWaczs()).toEqual([`${COLL}.wacz`]);
+    expect(fs.statSync(first.dest!).size).toBe(9000);
+    expect(JSON.parse(fs.readFileSync(first.sidecar!, "utf8")).partial).toBeUndefined();
+    expect(readOutcomeMarker(root)).toMatchObject({ kind: "promoted", dest: first.dest });
   });
 
   it("previousDest only names an existing wacz", () => {

@@ -120,6 +120,55 @@ describe("CrawlMonitor", () => {
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
+  // A resume can be launched while onComplete is still finishing the stop it
+  // follows. Its watch() must survive the settle, or the resumed crawl would
+  // drop out of the loop with no widget and no completion.
+  it("keeps a crawl watched again while its completion was running", async () => {
+    writeLog([{ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 2, total: 4 } }]);
+    const elsewhere = path.join(dir, "next");
+    monitor = new CrawlMonitor({
+      isCrawlRunning: async () => false,
+      onComplete: () => monitor.watch({ ...target(), root: elsewhere }),
+    });
+    monitor.watch(target());
+    const entry = (monitor as any).entries.get("inkdroid");
+    entry.sawLive = true;
+    const real = await monitor.stats(target());
+    entry.tailer = {
+      read: async (): Promise<CrawlStats> => ({ ...real, state: "resumable", containerRunning: false, containerKnown: true }),
+    };
+    await monitor.tick();
+    await monitor.tick();
+    await monitor.tick();
+    expect(monitor.watched()).toEqual([{ ...target(), root: elsewhere }]);
+  });
+
+  it("keeps a crawl re-watched in the same run directory while its completion was running", async () => {
+    writeLog([{ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 2, total: 4 } }]);
+    monitor = new CrawlMonitor({ isCrawlRunning: async () => false, onComplete: () => monitor.watch(target()) });
+    monitor.watch(target());
+    const entry = (monitor as any).entries.get("inkdroid");
+    entry.sawLive = true;
+    const real = await monitor.stats(target());
+    entry.tailer = {
+      read: async (): Promise<CrawlStats> => ({ ...real, state: "resumable", containerRunning: false, containerKnown: true }),
+    };
+    await monitor.tick();
+    await monitor.tick();
+    await monitor.tick();
+    expect(monitor.watched()).toEqual([target()]);
+  });
+
+  it("counts a crawl as finishing only once it has been seen live, until it settles", async () => {
+    writeLog([{ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 2, total: 4 } }]);
+    monitor = new CrawlMonitor({ isCrawlRunning: async () => false });
+    monitor.watch(target());
+    expect(monitor.finishing(dir)).toBe(false);
+    (monitor as any).entries.get("inkdroid").sawLive = true;
+    expect(monitor.finishing(dir)).toBe(true);
+    expect(monitor.finishing(path.join(dir, "other"))).toBe(false);
+  });
+
   it("does not settle on a tick where the engine could not be asked", async () => {
     // `runningCrawls` reports an empty list both when nothing is running and
     // when `docker ps` timed out. Settling on the latter renames the

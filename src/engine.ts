@@ -74,7 +74,9 @@ export interface RunningCrawl {
  */
 export function configFromContainer(command: string, labels: string): string | undefined {
   return (
-    /btrix\.config[=:]([A-Za-z0-9._-]+)/.exec(labels)?.[1] ??
+    // Anchored at a label boundary (start, a separator, or podman's "map["),
+    // so a key that merely ends in "btrix.config" is not taken for ours.
+    /(?:^|[,[ ])btrix\.config[=:]([A-Za-z0-9._-]+)/.exec(labels)?.[1] ??
     /config\/([^/\s"']+?)\.ya?ml/.exec(command)?.[1]
   );
 }

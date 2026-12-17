@@ -18,6 +18,8 @@ export interface Outcome {
   kind: "promoted" | "warc-only" | "failed" | "adopted" | "stopped";
   /** The run was kept in place and `btrix` can resume it. */
   resumable?: boolean;
+  /** The crawler stopped itself at a limit a resume cannot get past; the archive is partial. */
+  stoppedBy?: CrawlStats["stoppedBy"];
   /** Where the deliverable ended up. */
   dest?: string;
   sidecar?: string;
@@ -109,6 +111,7 @@ function writeSidecar(
         // A stopped crawl's archive holds what was captured so far; the
         // resumed crawl's finish replaces it.
         partial: partial || undefined,
+        stoppedBy: stats.stoppedBy,
         pages: { crawled: stats.crawled, total: stats.total, failed: stats.failed },
         pageLimit: stats.pageLimit,
         limitHit: stats.limitHit,
@@ -198,7 +201,10 @@ export async function finishRun(store: Store, o: FinishOptions, stats: CrawlStat
     const partial = `${dest}.partial`;
     await fs.promises.rename(wacz, partial);
     await fs.promises.rename(partial, dest);
-    const sidecar = writeSidecar(dest, store, o, stats, review, resumable);
+    // A crawl that stopped at its size or failed-page limit is as incomplete
+    // as a stopped one, though it cannot be resumed.
+    const limit = stats.stoppedBy;
+    const sidecar = writeSidecar(dest, store, o, stats, review, resumable || limit !== undefined);
     // Record where it went, or anything later reading this run directory will
     // conclude the crawl never finished.
     writeOutcomeMarker(o.root, {
@@ -211,12 +217,17 @@ export async function finishRun(store: Store, o: FinishOptions, stats: CrawlStat
     return {
       kind: "promoted",
       ...(resumable ? { resumable: true } : {}),
+      ...(limit ? { stoppedBy: limit } : {}),
       dest,
       sidecar,
       message: resumable
         ? `${o.collection}: stopped after ${stats.crawled} pages; partial wacz at ${displayPath(dest)}. ` +
           "The crawl can be resumed to finish it."
-        : `${o.collection}: wacz at ${displayPath(dest)}`,
+        : limit
+          ? `${o.collection}: stopped after ${stats.crawled} pages because it hit its ` +
+            `${limit === "size-limit" ? "size" : "failed-page"} limit; partial wacz at ${displayPath(dest)}. ` +
+            "A resume would stop again at once, so crawling the rest means starting over with a higher limit."
+          : `${o.collection}: wacz at ${displayPath(dest)}`,
     };
   }
 

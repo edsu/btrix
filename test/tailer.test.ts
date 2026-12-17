@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderWidget } from "../src/render.ts";
 import { CrawlTailer, discoverCollections } from "../src/stats.ts";
 
 let dir: string;
@@ -111,5 +112,51 @@ describe("CrawlTailer", () => {
   it("lists collection directories", () => {
     expect(discoverCollections(dir)).toEqual([NAME]);
     expect(discoverCollections(path.join(dir, "nope"))).toEqual([]);
+  });
+});
+
+describe("CrawlTailer and the crawler's interrupt line", () => {
+  const interrupt = (n: number) =>
+    JSON.stringify({
+      timestamp: "2026-09-13T00:01:00.000Z",
+      logLevel: "info",
+      context: "general",
+      message: `Crawler interrupted: (reason: ${n}), gracefully finishing current pages`,
+    }) + "\n";
+  const up = async () => true;
+  const down = async () => false;
+
+  it("maps the size and failed-page limit reasons to stoppedBy, and nothing else", async () => {
+    for (const [reason, want] of [
+      [1, "size-limit"],
+      [3, "failed-limit"],
+      [6, undefined],
+      [0, undefined],
+    ] as const) {
+      fs.writeFileSync(logFile(), statusLine(2, 10, "2026-09-13T00:00:00.000Z") + interrupt(reason));
+      expect((await new CrawlTailer(NAME, dir, undefined, down).read(1_000_000)).stoppedBy).toBe(want);
+    }
+  });
+
+  it("reads a limit-stopped crawl as stopped even though it wrote a WACZ", async () => {
+    fs.writeFileSync(logFile(), statusLine(2, 10, "2026-09-13T00:00:00.000Z") + interrupt(1));
+    fs.writeFileSync(path.join(dir, "collections", NAME, `${NAME}.wacz`), "zip");
+    const stats = await new CrawlTailer(NAME, dir, undefined, down).read(1_000_000);
+    expect(stats.state).toBe("stopped");
+    expect(stats.stoppedBy).toBe("size-limit");
+  });
+
+  // The interrupt line is written the moment the signal lands, so a crawl
+  // stopped before a btrix restart still reads as stopping afterwards.
+  it("reads a running crawl that logged an interrupt as stopping", async () => {
+    fs.writeFileSync(logFile(), statusLine(2, 10, "2026-09-13T00:00:00.000Z") + interrupt(0));
+    const stats = await new CrawlTailer(NAME, dir, undefined, up).read(1_000_000);
+    expect(stats.stopping).toBe(true);
+    expect(renderWidget(stats).join("\n")).toContain("stopping…");
+  });
+
+  it("does not read a running crawl as stopping without an interrupt line", async () => {
+    fs.writeFileSync(logFile(), statusLine(2, 10, "2026-09-13T00:00:00.000Z"));
+    expect((await new CrawlTailer(NAME, dir, undefined, up).read(1_000_000)).stopping).toBeFalsy();
   });
 });

@@ -7,7 +7,9 @@
  * into certainty. Anything uncertain is carried by colour, not by adjective.
  */
 
-import type { Inventory } from "./inventory.ts";
+import * as path from "node:path";
+import type { Outcome } from "./finish.ts";
+import type { Archive, Inventory } from "./inventory.ts";
 import { WORDMARK } from "./wordmark.ts";
 import { SAMPLE, type PagesReport } from "./pages.ts";
 import { nextStep } from "./inventory.ts";
@@ -283,7 +285,8 @@ export function renderInventory(inv: Inventory, theme: ThemeLike = plainTheme): 
     const p = a.provenance;
     const bits: string[] = [];
     if (p?.pages?.total) bits.push(`${p.pages.crawled}/${p.pages.total} pages`);
-    if (p?.partial) bits.push("(partial)");
+    const partial = partialNote(p);
+    if (partial) bits.push(partial);
     if (p?.limitHit) bits.push(`truncated at pageLimit ${p.pageLimit ?? "?"}`);
     if (a.kind === "warc-dir") bits.push("warc directory, no wacz");
     if (p?.crawler) bits.push(`crawler ${p.crawler}`);
@@ -309,6 +312,14 @@ export function renderInventory(inv: Inventory, theme: ThemeLike = plainTheme): 
   return lines;
 }
 
+const LIMIT_REASON = { "size-limit": "hit its size limit", "failed-limit": "hit its failed-page limit" } as const;
+
+/** An archive that does not hold the whole crawl, and why, if the sidecar says. */
+function partialNote(p: Archive["provenance"]): string | undefined {
+  if (p?.stoppedBy) return `(partial: ${LIMIT_REASON[p.stoppedBy]})`;
+  return p?.partial ? "(partial)" : undefined;
+}
+
 /** Compact inventory for the model: the same facts, without the table. */
 export function inventoryForModel(inv: Inventory): string {
   const parts: string[] = [`store ${inv.store.root}`];
@@ -326,7 +337,8 @@ export function inventoryForModel(inv: Inventory): string {
     const p = a.provenance;
     parts.push(
       `archive ${a.collection} ${humanBytes(a.bytes)}${a.kind === "warc-dir" ? " (warc dir, no wacz)" : ""}` +
-        (p?.limitHit ? " (truncated at pageLimit)" : ""),
+        (p?.limitHit ? " (truncated at pageLimit)" : "") +
+        (partialNote(p) ? ` ${partialNote(p)}` : ""),
     );
   }
   if (inv.running.length) parts.push(`containers running: ${inv.running.join(", ")}`);
@@ -462,10 +474,40 @@ export interface StartupInfo {
   adopted: string[];
   /** Collections promoted at startup because they finished with btrix closed. */
   promoted?: string[];
+  /** Crawls the startup sweep found stopped, each with why ("x.wacz (can resume)"). */
+  stopped?: string[];
   /** Whether box-drawing characters will render. Defaults to assuming yes. */
   unicode?: boolean;
   /** Pre-coloured wordmark lines. Defaults to the uncoloured wordmark. */
   wordmark?: string[];
+}
+
+/**
+ * Split what the startup sweep settled into finished archives and stopped
+ * crawls. A stopped crawl's partial archive is in out/ too, but calling it
+ * finished is the one thing the banner must not do.
+ */
+export function sweptNames(outcomes: readonly Outcome[]): { promoted: string[]; stopped: string[] } {
+  const promoted: string[] = [];
+  const stopped: string[] = [];
+  for (const o of outcomes) {
+    const name = o.dest ? path.basename(o.dest) : undefined;
+    if (o.resumable || o.stoppedBy) {
+      const why = o.stoppedBy ? LIMIT_REASON[o.stoppedBy] : "can resume";
+      if (name) stopped.push(`${name} (${why})`);
+    } else if (o.kind === "promoted" && name) {
+      promoted.push(name);
+    }
+  }
+  return { promoted, stopped };
+}
+
+/** The first line of the card shown when a crawl ends: glyph, words and colour. */
+export function summaryHeadline(outcome: Outcome | undefined): { colour: "success" | "warning"; text: string } {
+  if (outcome?.resumable) return { colour: "warning", text: "⚠ crawl stopped · can resume" };
+  if (outcome?.stoppedBy) return { colour: "warning", text: `⚠ crawl stopped · ${LIMIT_REASON[outcome.stoppedBy]}` };
+  if (outcome?.kind === "failed") return { colour: "warning", text: "⚠ crawl ended early" };
+  return { colour: "success", text: "✓ crawl finished" };
 }
 
 /** "1 archive" / "2 archives", rather than "1 archive(s)". */
@@ -628,6 +670,18 @@ export function startupLines(info: StartupInfo, theme: ThemeLike = plainTheme): 
         theme.fg(
           "text",
           `${plural(info.promoted.length, "archive")} finished while btrix was closed, now in out/ — ${info.promoted.join(", ")}`,
+        ),
+    );
+  }
+
+  // A stopped crawl's archive is partial, so it is not announced as finished.
+  if (info.stopped?.length) {
+    if (!info.promoted?.length) lines.push("");
+    lines.push(
+      "  " +
+        theme.fg(
+          "warning",
+          `${plural(info.stopped.length, "crawl")} stopped while btrix was closed — ${info.stopped.join(", ")}`,
         ),
     );
   }

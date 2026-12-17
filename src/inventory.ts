@@ -33,6 +33,8 @@ export interface Archive {
     pageLimit?: number;
     /** The crawl was stopped and can be resumed; a resumed crawl replaces this archive. */
     partial?: boolean;
+    /** The crawler stopped itself at its size or failed-page limit. */
+    stoppedBy?: "size-limit" | "failed-limit";
   };
 }
 
@@ -101,6 +103,7 @@ async function readArchives(store: Store): Promise<Archive[]> {
         limitHit: d.limitHit,
         pageLimit: d.pageLimit,
         partial: d.partial,
+        stoppedBy: d.stoppedBy,
       };
     } catch {
       // An archive without a sidecar is still an archive.

@@ -21,7 +21,16 @@ import { statsFor, sweepStranded } from "./src/sweep.ts";
 import { PROFILE_UI_PORT, ScratchBrowser } from "./src/browser.ts";
 import { CrawlMonitor, type WatchTarget } from "./src/monitor.ts";
 import { notifyDesktop } from "./src/notify.ts";
-import { isLive, renderForModel, renderInventory, renderWidget, startupLines, supportsUnicode } from "./src/render.ts";
+import {
+  isLive,
+  renderForModel,
+  renderInventory,
+  renderWidget,
+  startupLines,
+  summaryHeadline,
+  supportsUnicode,
+  sweptNames,
+} from "./src/render.ts";
 import { listArchiveFiles, ReplayServers } from "./src/serve.ts";
 import { linesComponent } from "./src/tui.ts";
 import { humanBytes } from "./src/sizes.ts";
@@ -118,12 +127,12 @@ export default function (pi: ExtensionAPI) {
 
       // A crawl that ran for hours finishes into a window nobody is watching.
       notifyDesktop(
-        outcome.resumable
+        outcome.resumable || outcome.stoppedBy
           ? `Crawl stopped: ${stats.name}`
           : outcome.kind === "promoted"
             ? `Crawl finished: ${stats.name}`
             : `Crawl ended: ${stats.name}`,
-        outcome.kind === "promoted" && !outcome.resumable
+        outcome.kind === "promoted" && !outcome.resumable && !outcome.stoppedBy
           ? `${stats.crawled} pages, ${humanBytes(stats.bytes.wacz ?? stats.bytes.archive)}`
           : outcome.message,
       );
@@ -169,11 +178,12 @@ export default function (pi: ExtensionAPI) {
     const outcome = entry.data?.outcome;
     if (!s) return undefined;
     const box = new Box(1, 1, (t) => theme.bg("customMessageBg", t));
-    const ok = outcome?.kind !== "failed";
+    // A stopped crawl is not a finished one, whatever it left in out/.
+    const headline = summaryHeadline(outcome);
     const size = s.bytes.wacz ?? s.bytes.archive;
     box.addChild(
       new Text(
-        `${theme.fg(ok ? "success" : "warning", ok ? "✓ crawl finished" : "⚠ crawl ended early")} ` +
+        `${theme.fg(headline.colour, headline.text)} ` +
           `${theme.fg("text", s.name)} ${theme.fg("dim", `${s.crawled}/${s.total} pages · ${humanBytes(size)}`)}`,
         0,
         0,
@@ -446,7 +456,8 @@ export default function (pi: ExtensionAPI) {
           engine,
           model: readyHeader(auth, store.root)[1],
           adopted: adopted.map((t) => t.config),
-          promoted: swept.promoted.flatMap((o) => (o.kind === "promoted" && o.dest ? [path.basename(o.dest)] : [])),
+          // Stopped crawls are listed apart: their archives are partial.
+          ...sweptNames(swept.promoted),
           unicode: supportsUnicode(),
           wordmark,
         },
