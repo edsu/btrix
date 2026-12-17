@@ -143,6 +143,14 @@ describe("run directories", () => {
     fs.mkdirSync(path.join(older, "collections", "stanford-news"), { recursive: true });
     expect(activeRun(s, "sulnews", "stanford-news")).toBe(older);
   });
+
+  it("does not return another config's runs when one name prefixes the other", () => {
+    const s = ensureStore(resolveStore({ cwd: dir, env: {} }));
+    fs.mkdirSync(path.join(s.runsDir, "site-20260101T000000"), { recursive: true });
+    fs.mkdirSync(path.join(s.runsDir, "site-news-20260102T000000"), { recursive: true });
+    expect(runsFor(s, "site").map((r) => path.basename(r))).toEqual(["site-20260101T000000"]);
+    expect(runsFor(s, "site-news").map((r) => path.basename(r))).toEqual(["site-news-20260102T000000"]);
+  });
 });
 
 describe("collectionFor", () => {

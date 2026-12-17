@@ -148,12 +148,21 @@ export function prepareRun(store: Store, config: string, now: Date): string {
   return dir;
 }
 
-/** Run directories for a config, newest first. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Run directories for a config, newest first. Matched exactly against the
+ * `runId` shape: a bare `${config}-` prefix would also take `site-news` runs
+ * for config `site`.
+ */
 export function runsFor(store: Store, config: string): string[] {
+  const own = new RegExp(`^${escapeRegExp(config)}-\\d{8}T\\d{6}$`);
   try {
     return fs
       .readdirSync(store.runsDir)
-      .filter((d) => d.startsWith(`${config}-`))
+      .filter((d) => own.test(d))
       .sort()
       .reverse()
       .map((d) => path.join(store.runsDir, d));

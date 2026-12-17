@@ -44,7 +44,7 @@ import { applyRemove, planRemove } from "./remove.ts";
 import { linesComponent } from "./tui.ts";
 import { humanBytes } from "./sizes.ts";
 import type { CrawlStats } from "./stats.ts";
-import { activeRun, collectionFor, ensureStore, isSafeStoreName, prepareRun, type Store } from "./store.ts";
+import { activeRun, collectionFor, ensureStore, isSafeStoreName, prepareRun, runsFor, type Store } from "./store.ts";
 import { untrusted, UNTRUSTED_NOTE } from "./untrusted.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -207,17 +207,7 @@ export function runningConfigFor(store: Store, running: string[], name: string):
 }
 
 function runsWith(store: Store, config: string, collection: string): string[] {
-  try {
-    return fs
-      .readdirSync(store.runsDir)
-      .filter((d) => d.startsWith(`${config}-`))
-      .sort()
-      .reverse()
-      .map((d) => path.join(store.runsDir, d))
-      .filter((r) => fs.existsSync(path.join(r, "collections", collection)));
-  } catch {
-    return [];
-  }
+  return runsFor(store, config).filter((r) => fs.existsSync(path.join(r, "collections", collection)));
 }
 
 /**
