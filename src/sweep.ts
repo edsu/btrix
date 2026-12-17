@@ -76,8 +76,11 @@ export function strandedRuns(store: Store, isRunning: (config: string) => boolea
 
     for (const root of runsFor(store, name)) {
       // A marker means promotion already ran here -- promoted, warc-only or
-      // failed. Re-running would move an archive a second time.
-      if (readOutcomeMarker(root)) continue;
+      // failed. Re-running would move an archive a second time. "resuming" is
+      // the exception: it marks a crawl in flight, not a finished promotion,
+      // so one that ended while btrix was closed still needs promoting.
+      const marker = readOutcomeMarker(root);
+      if (marker && marker.kind !== "resuming") continue;
       const wacz = findWacz(path.join(root, "collections", collection));
       if (!wacz) continue;
       found.push({ config: name, collection, root, wacz });

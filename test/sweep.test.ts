@@ -72,6 +72,34 @@ describe("strandedRuns", () => {
     expect(strandedRuns(store, nothingRunning)).toEqual([]);
   });
 
+  it("takes a resuming run whose wacz is on disk and whose crawl is gone", () => {
+    // The resume finished while btrix was closed; the marker is still
+    // "resuming" because nobody was there to replace it.
+    config("sulnews", "stanford-news");
+    const root = run("sulnews", "stanford-news", "20260922T090000", ["stanford-news.wacz"]);
+    writeOutcomeMarker(root, { kind: "resuming", at: "2026-09-22T00:00:00Z" });
+    expect(strandedRuns(store, nothingRunning).map((r) => r.root)).toEqual([root]);
+  });
+
+  it("skips a resumable promoted run", () => {
+    config("sulnews", "stanford-news");
+    const root = run("sulnews", "stanford-news", "20260922T090000", ["stanford-news.wacz"]);
+    writeOutcomeMarker(root, {
+      kind: "promoted",
+      dest: "/somewhere.wacz",
+      at: "2026-09-22T00:00:00Z",
+      resumable: true,
+    });
+    expect(strandedRuns(store, nothingRunning)).toEqual([]);
+  });
+
+  it("skips a resuming run whose config is crawling right now", () => {
+    config("sulnews", "stanford-news");
+    const root = run("sulnews", "stanford-news", "20260922T090000", ["stanford-news.wacz"]);
+    writeOutcomeMarker(root, { kind: "resuming", at: "2026-09-22T00:00:00Z" });
+    expect(strandedRuns(store, (c) => c === "sulnews")).toEqual([]);
+  });
+
   it("skips a mid-crawl directory, which has warcs and no wacz", () => {
     // The dangerous case: finishRun would park this under failed/, and the
     // engine being wrong about what is running must not be enough to do that.
