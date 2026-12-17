@@ -48,6 +48,11 @@ export interface LogFacts {
   /** Most recent warn/error message, for the widget's second line. */
   lastProblem?: string;
   phase: CrawlPhase;
+  /**
+   * The `N` from the latest run's "Crawler interrupted: (reason: N)" line.
+   * Cleared when a new run's banner appears, so it never describes an older run.
+   */
+  interruptReason?: number;
   /** Crawler version from the banner line, when seen. */
   version?: string;
   /** Crawler's own timestamp on the last line parsed. */
@@ -69,6 +74,16 @@ export function emptyFacts(): LogFacts {
     errors: 0,
     phase: "starting",
   };
+}
+
+/**
+ * The reason code from a "Crawler interrupted: (reason: N), …" message, or
+ * undefined for any other message. Exported so the resume scan of raw log
+ * files reads the line the same way the tailer does.
+ */
+export function parseInterruptReason(message: string): number | undefined {
+  const m = /^Crawler interrupted: \(reason: (\d+)\)/.exec(message);
+  return m ? Number(m[1]) : undefined;
 }
 
 interface LogLine {
@@ -170,8 +185,22 @@ export function foldLine(acc: LogFacts, raw: string): LogFacts {
       break;
     }
     case "general": {
+      const reason = parseInterruptReason(message);
       if (message.startsWith("Browsertrix-Crawler ")) {
         acc.version = message.slice("Browsertrix-Crawler ".length).split(" ")[0];
+        // A resumed crawl appends a second log, and the banner starts it. The
+        // facts describe the latest run, so its phase and interrupt reason
+        // start over. Counts are kept: the resumed run's statistics continue
+        // from the stopped run's.
+        acc.phase = "starting";
+        acc.interruptReason = undefined;
+        // Also per-run: the stopped run's limit hit and last page time would
+        // otherwise leak into the resumed run (a false "limit hit", and a
+        // stall timer that counts the whole time the crawl was stopped).
+        acc.limitHit = false;
+        acc.lastPageFinishedAt = undefined;
+      } else if (reason !== undefined) {
+        acc.interruptReason = reason;
       } else if (message === "Crawling done") {
         acc.phase = "post-crawl";
       } else if (message === "Generating WACZ") {

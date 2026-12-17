@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { emptyFacts, foldLine, foldLines } from "../src/log.ts";
+import { emptyFacts, foldLine, foldLines, parseInterruptReason } from "../src/log.ts";
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const fixture = (name: string) => fs.readFileSync(path.join(FIXTURES, name), "utf8").split("\n");
@@ -145,5 +145,46 @@ describe("noise observed in a real run", () => {
     ]);
     expect(f.pageLimit).toBeUndefined();
     expect(f.limitHit).toBe(false);
+  });
+});
+
+describe("interrupted and resumed runs", () => {
+  const ev = (o: object) => JSON.stringify(o);
+  const INTERRUPT = "Crawler interrupted: (reason: 6), gracefully finishing current pages";
+  const BANNER = "Browsertrix-Crawler 1.9.0 (with warcio.js 2.4.4)";
+
+  it("records why the crawl was interrupted", () => {
+    const f = foldLines([ev({ context: "general", message: INTERRUPT })]);
+    expect(f.interruptReason).toBe(6);
+  });
+
+  it("starts a resumed run's phase and interrupt reason afresh", () => {
+    const f = foldLines([
+      ev({ context: "general", message: BANNER }),
+      ev({ context: "general", message: INTERRUPT }),
+      ev({ context: "general", message: "Generating WACZ" }),
+      ev({ context: "general", message: BANNER }),
+      ev({ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 13, total: 16 } }),
+    ]);
+    expect(f.phase).toBe("crawling");
+    expect(f.interruptReason).toBeUndefined();
+    expect(f.crawled).toBe(13);
+  });
+
+  it("clears the stopped run's limit hit and last page time at the banner", () => {
+    const f = foldLines([
+      ev({ context: "crawlStatus", message: "Crawl statistics", details: { crawled: 5, total: 9, limit: { max: 5, hit: true } } }),
+      ev({ timestamp: "2026-01-01T00:00:00.000Z", context: "pageStatus", message: "Page Finished" }),
+    ]);
+    expect(f.limitHit).toBe(true);
+    expect(f.lastPageFinishedAt).toBeTypeOf("string");
+    foldLine(f, ev({ context: "general", message: BANNER }));
+    expect(f.limitHit).toBe(false);
+    expect(f.lastPageFinishedAt).toBeUndefined();
+  });
+
+  it("parses the reason from a bare message", () => {
+    expect(parseInterruptReason(INTERRUPT)).toBe(6);
+    expect(parseInterruptReason("Crawling done")).toBeUndefined();
   });
 });
