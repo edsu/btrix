@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: run.sh <config-name> <run-dir> [profiles-dir]
+# usage: run.sh <config-name> <run-dir> [profiles-dir] [config-path]
 #
 # Runs a Browsertrix Crawler crawl for <run-dir>/config/<config-name>.yaml,
 # mounting <run-dir> at /crawls so all output lands inside it.
@@ -8,6 +8,16 @@
 # that a config saying `profile: /crawls/profiles/<name>.tar.gz` resolves. It is
 # mounted rather than copied because profile tarballs are large, and read-only
 # because a crawl has no business modifying a credential.
+#
+# A config-path, relative to <run-dir>, is passed to the crawler as
+# `--config /crawls/<config-path>` instead of the copy under config/. That is
+# how a stopped crawl is resumed: the crawler saves its state as a YAML file
+# under collections/<coll>/crawls/ and takes it back as its config. By hand:
+#   BTRIX_CRAWLER_VERSION=1.14.4 run.sh site runs/site-... "" \
+#     collections/site/crawls/<file>.yaml
+# Use the same crawler version as the stopped crawl. Either way the container is
+# labelled `btrix.config=<config-name>`, because a state file's path no longer
+# says which config is being crawled.
 #
 # Each crawl attempt gets its own run directory with a copy of the config that
 # produced it, which is both how the config becomes visible inside the
@@ -26,9 +36,10 @@ VERSION="${BTRIX_CRAWLER_VERSION:-latest}"
 name="${1:-}"
 run_dir="${2:-}"
 profiles_dir="${3:-}"
+config_path="${4:-}"
 
 if [ -z "$name" ] || [ -z "$run_dir" ]; then
-  echo "usage: run.sh <config-name> <run-dir>" >&2
+  echo "usage: run.sh <config-name> <run-dir> [profiles-dir] [config-path]" >&2
   exit 2
 fi
 
@@ -44,6 +55,23 @@ fi
 if [ ! -f "$run_dir/$config" ]; then
   echo "no config/$name.yaml in $run_dir" >&2
   exit 2
+fi
+
+# What the crawler is told to load. Defaults to the run's own config copy.
+crawl_config="$config"
+if [ -n "$config_path" ]; then
+  # Stay inside the run directory that is mounted at /crawls.
+  case "$config_path" in
+    /* | *..*)
+      echo "config-path must be relative to the run directory, without '..': $config_path" >&2
+      exit 2
+      ;;
+  esac
+  if [ ! -f "$run_dir/$config_path" ]; then
+    echo "no $config_path in $run_dir" >&2
+    exit 2
+  fi
+  crawl_config="$config_path"
 fi
 
 if command -v podman >/dev/null 2>&1; then
@@ -88,7 +116,8 @@ fi
 exec "$engine" run \
   ${publish[@]+"${publish[@]}"} \
   --rm \
+  --label "btrix.config=$name" \
   -v "$run_dir":/crawls/ \
   ${profile_mount[@]+"${profile_mount[@]}"} \
   "webrecorder/browsertrix-crawler:$VERSION" \
-  crawl --config "/crawls/$config"
+  crawl --config "/crawls/$crawl_config"

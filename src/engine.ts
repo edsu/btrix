@@ -55,8 +55,28 @@ export async function engine(env: NodeJS.ProcessEnv = process.env): Promise<stri
 
 export interface RunningCrawl {
   id: string;
-  /** Config name, recovered from `--config /crawls/config/<name>.yaml`. */
+  /**
+   * Config name: the `btrix.config` label when the container has one, else
+   * recovered from `--config /crawls/config/<name>.yaml`.
+   */
   config?: string;
+}
+
+/**
+ * The config name a crawler container is crawling.
+ *
+ * The label comes first because a resumed crawl is started with the crawler's
+ * saved state file (`--config /crawls/collections/<coll>/crawls/<ts>-<id>.yaml`),
+ * which has no config name in its path. The command is the fallback for
+ * containers started before labels existed. `labels` is whatever `{{.Labels}}`
+ * rendered: docker gives `k=v,k2=v2`, podman gives `map[k:v k2:v2]`, hence
+ * `=` or `:`.
+ */
+export function configFromContainer(command: string, labels: string): string | undefined {
+  return (
+    /btrix\.config[=:]([A-Za-z0-9._-]+)/.exec(labels)?.[1] ??
+    /config\/([^/\s"']+?)\.ya?ml/.exec(command)?.[1]
+  );
 }
 
 /**
@@ -87,13 +107,13 @@ export function isCrawlerImage(image: string): boolean {
  * `--no-trunc` matters: docker truncates the command column by default, which
  * would cut off the config path we parse the name out of.
  */
-async function crawlerContainers(): Promise<{ ok: boolean; rows: { id: string; command: string }[] }> {
+async function crawlerContainers(): Promise<{ ok: boolean; rows: { id: string; command: string; labels: string }[] }> {
   const bin = await engine();
   // No engine is a definite answer, not a failed one: with nothing to run
   // containers there are certainly none running.
   if (!bin) return { ok: true, rows: [] };
   try {
-    const { stdout } = await exec(bin, ["ps", "--no-trunc", "--format", "{{.ID}}\t{{.Image}}\t{{.Command}}"], {
+    const { stdout } = await exec(bin, ["ps", "--no-trunc", "--format", "{{.ID}}\t{{.Image}}\t{{.Command}}\t{{.Labels}}"], {
       timeout: 10_000,
     });
     const rows = stdout
@@ -101,11 +121,11 @@ async function crawlerContainers(): Promise<{ ok: boolean; rows: { id: string; c
       .map((l) => l.trim())
       .filter(Boolean)
       .map((line) => {
-        const [id = "", image = "", command = ""] = line.split("\t");
-        return { id, image, command };
+        const [id = "", image = "", command = "", labels = ""] = line.split("\t");
+        return { id, image, command, labels };
       })
       .filter((r) => r.id && isCrawlerImage(r.image))
-      .map(({ id, command }) => ({ id, command }));
+      .map(({ id, command, labels }) => ({ id, command, labels }));
     return { ok: true, rows };
   } catch {
     return { ok: false, rows: [] };
@@ -121,7 +141,7 @@ export async function crawlLookup(): Promise<{ ok: boolean; crawls: RunningCrawl
   const crawls = rows
     // create-login-profile shares the image but is not a crawl.
     .filter((r) => !r.command.includes("create-login-profile"))
-    .map((r) => ({ id: r.id, config: /config\/([^/\s"']+?)\.ya?ml/.exec(r.command)?.[1] }));
+    .map((r) => ({ id: r.id, config: configFromContainer(r.command, r.labels) }));
   return { ok, crawls };
 }
 

@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it } from "vitest";
-import { engine, isCrawlerImage, resetEngineCache } from "../src/engine.ts";
+import { configFromContainer, engine, isCrawlerImage, resetEngineCache } from "../src/engine.ts";
 
 describe("isCrawlerImage", () => {
   it("matches the image whatever tag it carries", () => {
@@ -70,4 +70,20 @@ describe("engine override", () => {
     // is up to 10s by design, and vitest's default 5s failed it on slow
     // Ubuntu runners while the code was doing exactly what it should.
   }, 15_000);
+});
+
+describe("configFromContainer", () => {
+  const resumed = "crawl --config /crawls/collections/site/crawls/20261217023801053-abc-site.yaml";
+  it("reads docker's label format", () => {
+    expect(configFromContainer(resumed, "btrix.config=site,other=x")).toBe("site");
+  });
+  it("reads podman's label format", () => {
+    expect(configFromContainer(resumed, "map[btrix.config:site other:x]")).toBe("site");
+  });
+  it("falls back to the config path for containers started without a label", () => {
+    expect(configFromContainer("crawl --config /crawls/config/site.yaml", "")).toBe("site");
+  });
+  it("finds nothing in a resumed crawl without a label", () => {
+    expect(configFromContainer(resumed, "")).toBeUndefined();
+  });
 });
